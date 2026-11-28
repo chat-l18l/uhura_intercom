@@ -127,6 +127,7 @@ if(UHURA_BUILD_APP AND CMAKE_SYSTEM_NAME STREQUAL "Windows")
         src/platform/win32/net_winsock.c
         src/platform/win32/audio_winmm.c
         src/platform/win32/main_win32.c
+        src/platform/win32/uhura.rc
     )
 
     target_compile_definitions(uhura PRIVATE

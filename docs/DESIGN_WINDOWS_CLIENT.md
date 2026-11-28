@@ -45,12 +45,14 @@ Microsofts traditionele `cl.exe` (MSVC) ondersteunt moderne **ISO C23** (`[[nodi
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-1. **Audio (`src/platform/win32/audio_winmm.c`):**
-   - Gebruikt vier statisch voorbereide `WAVEHDR`-blokken van exact `480` samples (`10 ms` @ `48 kHz` mono `int16_t`) met `CALLBACK_EVENT` op een `THREAD_PRIORITY_TIME_CRITICAL` worker-thread.
-   - Onder water schakelt Windows 11 hiervoor automatisch zijn WASAPI sample-rate/kanaal-converter in (zodat elke USB-headset of laptopmicrofoon zonder formaat-onderhandeling en zonder COM `CoTaskMemFree` heap-allocaties werkt), en blijft weergave ook netjes werken op een pc zonder aangesloten microfoon.
-2. **Netwerk (`src/platform/win32/net_winsock.c`):**
+1. **Audio (`src/platform/win32/audio_winmm.c` — On-Demand Microfoon):**
+   - Gebruikt vier statisch voorbereide `WAVEHDR`-blokken van exact `480` samples (`10 ms` @ `48 kHz` mono `int16_t`) met `CALLBACK_EVENT`.
+   - **Cruciale privacy- & antivirus-eigenschap:** bij het opstarten opent `uhura.exe` alléén de luidspreker; de fysieke Windows-microfoon (`waveInOpen`) blijft bij rust **100% gesloten** en gaat pas *on-demand* open wanneer de gebruiker op Spreken drukt of een geautoriseerd 30s-luistervenster actief is. Dit voorkomt zowel onterechte Windows Defender AI-spywaremeldingen bij het opstarten als een permanent brandend microfoon-icoontje in de Windows 11-taakbalk.
+2. **Windows 11 Manifest & Versie-informatie (`uhura.rc` + `uhura.manifest`):**
+   - Ingebakken via `windres` met `asInvoker` UAC-rechten, Windows 10/11 compatibiliteits-GUID, `PerMonitorV2` DPI-scherpte en `VS_VERSION_INFO` metadata.
+3. **Netwerk (`src/platform/win32/net_winsock.c`):**
    - Non-blocking Winsock2 UDP unicast met `InetPtonA` (IPv4 & IPv6, nul `malloc`/DNS-blokkades).
-3. **GUI & Dubbelklik-Configuratie (`src/platform/win32/main_win32.c`):**
+4. **GUI & Dubbelklik-Configuratie (`src/platform/win32/main_win32.c`):**
    - Geen globale variabelen (`WinAppRuntime_Owned*` hangt aan het venster via `GWLP_USERDATA`), en exacte `10,00 ms` klok-tracking via `QueryPerformanceCounter`.
    - **Echte vasthoud-knoppen met de muis (`SetCapture` op `WM_LBUTTONDOWN` / `WM_LBUTTONUP`):** Knop ingedrukt houden = spreken, loslaten = luisteren (of bij de oranje Welzijns-knop: automatisch 30 seconden gevoelig meeluisteren).
    - **Automatische `uhura.txt` naast `uhura.exe`:** Ondersteunt o.a. meerdere gemachtigde familieleden voor de meeluister-functie op één regel (`allow_listen = 1, 4`) of op losse regels onder elkaar.

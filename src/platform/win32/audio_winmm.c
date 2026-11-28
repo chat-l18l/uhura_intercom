@@ -2,17 +2,75 @@
 
 #include <string.h>
 
+static void fill_mono_48k_wfx(WAVEFORMATEX *wfx) {
+    memset(wfx, 0, sizeof(*wfx));
+    wfx->wFormatTag      = WAVE_FORMAT_PCM;
+    wfx->nChannels       = 1U;
+    wfx->nSamplesPerSec  = (DWORD)UHURA_SAMPLE_RATE_HZ;
+    wfx->wBitsPerSample  = 16U;
+    wfx->nBlockAlign     = 2U;
+    wfx->nAvgBytesPerSec = (DWORD)UHURA_SAMPLE_RATE_HZ * 2U;
+}
+
+static void open_capture_device_now(WinAudioHal_Owned *ctx) {
+    if (ctx->has_capture_hw || (ctx->mode == WIN_AUDIO_SYNTH_NO_HW)) {
+        return;
+    }
+
+    WAVEFORMATEX wfx;
+    fill_mono_48k_wfx(&wfx);
+
+    if (waveInOpen(
+            &ctx->wave_in,
+            WAVE_MAPPER,
+            &wfx,
+            (DWORD_PTR)ctx->audio_event,
+            0U,
+            CALLBACK_EVENT) == MMSYSERR_NOERROR) {
+        ctx->has_capture_hw = true;
+        for (size_t i = 0U; i < (size_t)UHURA_WINMM_BUF_COUNT; ++i) {
+            memset(&ctx->in_hdrs[i], 0, sizeof(WAVEHDR));
+            memset(ctx->in_pcm[i], 0, (size_t)UHURA_PCM_FRAME_BYTES);
+            ctx->in_hdrs[i].lpData         = (LPSTR)ctx->in_pcm[i];
+            ctx->in_hdrs[i].dwBufferLength = (DWORD)UHURA_PCM_FRAME_BYTES;
+            (void)waveInPrepareHeader(ctx->wave_in, &ctx->in_hdrs[i], (UINT)sizeof(WAVEHDR));
+            (void)waveInAddBuffer(ctx->wave_in, &ctx->in_hdrs[i], (UINT)sizeof(WAVEHDR));
+        }
+        (void)waveInStart(ctx->wave_in);
+    }
+}
+
+static void close_capture_device_now(WinAudioHal_Owned *ctx) {
+    if (!ctx->has_capture_hw) {
+        return;
+    }
+    (void)waveInReset(ctx->wave_in);
+    for (size_t i = 0U; i < (size_t)UHURA_WINMM_BUF_COUNT; ++i) {
+        (void)waveInUnprepareHeader(ctx->wave_in, &ctx->in_hdrs[i], (UINT)sizeof(WAVEHDR));
+    }
+    (void)waveInClose(ctx->wave_in);
+    ctx->has_capture_hw = false;
+}
+
 static DWORD WINAPI win_audio_worker(LPVOID raw_arg) {
     assert(raw_arg != NULL);
     WinAudioHal_Owned *ctx = (WinAudioHal_Owned *)raw_arg;
 
-    (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 
     while (!atomic_load_explicit(&ctx->stop_requested, memory_order_acquire)) {
         (void)WaitForSingleObject(ctx->audio_event, 15U);
 
         if (atomic_load_explicit(&ctx->stop_requested, memory_order_acquire)) {
             break;
+        }
+
+        /* Synchronize on-demand physical microphone state */
+        const bool want_mic = atomic_load_explicit(&ctx->want_mic_active, memory_order_acquire);
+        if (want_mic && !ctx->has_capture_hw) {
+            open_capture_device_now(ctx);
+        } else if (!want_mic && ctx->has_capture_hw) {
+            close_capture_device_now(ctx);
         }
 
         /* 1. Drain completed 10 ms microphone capture blocks -> capture_ring */
@@ -50,6 +108,7 @@ static DWORD WINAPI win_audio_worker(LPVOID raw_arg) {
         }
     }
 
+    close_capture_device_now(ctx);
     return 0U;
 }
 
@@ -63,6 +122,7 @@ NODISCARD WinHalError WinAudioHal_open_and_start(
     SpscPcmRing_init(&ctx->capture_ring);
     SpscPcmRing_init(&ctx->playback_ring);
     atomic_init(&ctx->stop_requested, false);
+    atomic_init(&ctx->want_mic_active, false);
     ctx->mode = params.mode;
 
     if (params.mode == WIN_AUDIO_SYNTH_NO_HW) {
@@ -76,15 +136,9 @@ NODISCARD WinHalError WinAudioHal_open_and_start(
     }
 
     WAVEFORMATEX wfx;
-    memset(&wfx, 0, sizeof(wfx));
-    wfx.wFormatTag      = WAVE_FORMAT_PCM;
-    wfx.nChannels       = 1U;
-    wfx.nSamplesPerSec  = (DWORD)UHURA_SAMPLE_RATE_HZ;
-    wfx.wBitsPerSample  = 16U;
-    wfx.nBlockAlign     = 2U;
-    wfx.nAvgBytesPerSec = (DWORD)UHURA_SAMPLE_RATE_HZ * 2U;
+    fill_mono_48k_wfx(&wfx);
 
-    /* Open default Windows 11 speaker (backed by WASAPI auto-converting engine) */
+    /* Open speaker playback only; microphone stays closed until user presses Talk! */
     if (waveOutOpen(
             &ctx->wave_out,
             WAVE_MAPPER,
@@ -102,25 +156,6 @@ NODISCARD WinHalError WinAudioHal_open_and_start(
         }
     }
 
-    /* Open default Windows 11 microphone (gracefully optional if PC has speakers only) */
-    if (waveInOpen(
-            &ctx->wave_in,
-            WAVE_MAPPER,
-            &wfx,
-            (DWORD_PTR)ctx->audio_event,
-            0U,
-            CALLBACK_EVENT) == MMSYSERR_NOERROR) {
-        ctx->has_capture_hw = true;
-        for (size_t i = 0U; i < (size_t)UHURA_WINMM_BUF_COUNT; ++i) {
-            memset(ctx->in_pcm[i], 0, (size_t)UHURA_PCM_FRAME_BYTES);
-            ctx->in_hdrs[i].lpData         = (LPSTR)ctx->in_pcm[i];
-            ctx->in_hdrs[i].dwBufferLength = (DWORD)UHURA_PCM_FRAME_BYTES;
-            (void)waveInPrepareHeader(ctx->wave_in, &ctx->in_hdrs[i], (UINT)sizeof(WAVEHDR));
-            (void)waveInAddBuffer(ctx->wave_in, &ctx->in_hdrs[i], (UINT)sizeof(WAVEHDR));
-        }
-        (void)waveInStart(ctx->wave_in);
-    }
-
     ctx->is_open = true;
 
     ctx->worker_thread = CreateThread(NULL, 65536U, win_audio_worker, ctx, 0U, NULL);
@@ -131,6 +166,17 @@ NODISCARD WinHalError WinAudioHal_open_and_start(
 
     ctx->thread_started = true;
     return WIN_HAL_OK;
+}
+
+void WinAudioHal_set_mic_active(WinAudioHal_Owned *ctx, bool active) {
+    assert(ctx != NULL);
+    if (!ctx->is_open) {
+        return;
+    }
+    const bool prev = atomic_exchange_explicit(&ctx->want_mic_active, active, memory_order_acq_rel);
+    if ((prev != active) && (ctx->audio_event != NULL)) {
+        (void)SetEvent(ctx->audio_event);
+    }
 }
 
 void WinAudioHal_stop_and_close(WinAudioHal_Owned *ctx) {
@@ -151,14 +197,7 @@ void WinAudioHal_stop_and_close(WinAudioHal_Owned *ctx) {
         ctx->thread_started = false;
     }
 
-    if (ctx->has_capture_hw) {
-        (void)waveInReset(ctx->wave_in);
-        for (size_t i = 0U; i < (size_t)UHURA_WINMM_BUF_COUNT; ++i) {
-            (void)waveInUnprepareHeader(ctx->wave_in, &ctx->in_hdrs[i], (UINT)sizeof(WAVEHDR));
-        }
-        (void)waveInClose(ctx->wave_in);
-        ctx->has_capture_hw = false;
-    }
+    close_capture_device_now(ctx);
 
     if (ctx->has_playback_hw) {
         (void)waveOutReset(ctx->wave_out);

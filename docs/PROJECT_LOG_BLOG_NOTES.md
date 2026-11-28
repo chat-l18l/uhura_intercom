@@ -100,3 +100,35 @@ Hier betaalde onze strikte scheiding uit Aflevering 4 zich op spectaculaire wijz
 1. **Echte vasthoud-knoppen met de muis:** In een terminal is "ingedrukt houden" lastig, maar in een puur Win32 GDI-venster (`WM_LBUTTONDOWN` + `WM_LBUTTONUP`) werkt de muis exact zoals de fysieke drukknop op het ESP32-kastje: muisknop ingedrukt houden = spreken (rode balk licht op), loslaten = luisteren.
 2. **Dubbelklik-configuratie (`uhura.txt`):** Geen gedoe met snelkoppelingen of command-line parameters voor familieleden; `uhura.exe` zoekt naast zichzelf naar `uhura.txt` voor naam, poort en bekende posten.
 3. **Meerdere gemachtigde mantelzorgers (`allow_listen = 1, 4`) met 1-op-1 privacy:** Op het kastje van Moeder kunnen zowel *broer* (`#1`) als *zus* (`#4`) op de toestemmingslijst staan om in geval van zorg het 30-seconden luistervenster te activeren (terwijl een buurman of kennis dat recht niet heeft). Daarbij bewaakt de kern een subtiele maar belangrijke privacyregel: zodra *zus* een Welzijnsoproep doet, stuurt Moeders kastje die 30 seconden audio **uitsluitend naar zus** — en nooit tegelijk ongevraagd naar broer of anderen.
+
+---
+
+## Aflevering / Thema 6: Waarom Windows Defender je Eigen C-Programma in Quarantaine Zet (en de Oplossing)
+
+Iedere ontwikkelaar die een kleine, snelle C- of C++-tool voor Windows compileert loopt er vroeg of laat tegenaan: je kopieert je kersverse `uhura.exe` naar het Bureaublad, dubbelklikt — en **pats**, Windows Defender slikt het bestand in als "trojan/malware" (`!ml`). Hoe voorkom je dat, zonder dat een familielid haar virusscanner hoeft uit te zetten en zonder voor honderden euro's in bureaucratie te verzanden?
+
+### Stap 1: Begrijpen *waarom* Defender aansloeg (Statisch vs. Gedrag)
+Een losse command-line scan van het bestand met Microsofts eigen scanner (`MpCmdRun.exe -Scan -ScanType 3`) gaf verrassend genoeg **`found no threats`**. Het bestand bevatte dus geen verdachte bytes op schijf, maar werd bij het **opstarten** gepakt door de **AI-gedragsmonitor (`!ml` = Machine Learning)**.
+
+Waarom? Onze allereerste build combineerde onbedoeld precies drie kenmerken van klassieke afluister-spyware:
+1. Een niet-ondertekende MinGW `.exe` met **volledig lege PE-metadata** (geen uitgever, geen productnaam, geen versienummer).
+2. **Geen Windows 10/11 Applicatie-Manifest** (waardoor Windows het proces in oudere compatibiliteits-modus draait en strenger wantrouwt).
+3. **Het programma opende op milliseconde 0 bij het opstarten direct op de achtergrond de microfoon (`waveInOpen`) én een UDP-netwerkpoort**, nog vóór de gebruiker één knop had aangeraakt!
+
+### Stap 2: De Oplossing in de Code Zelf (Gratis & Direct Effectief!)
+Twee gerichte ingrepen in `src/platform/win32/` losten de quarantaine direct op:
+1. **On-Demand Microfoon (`audio_winmm.c`):** Bij het opstarten opent `uhura.exe` alléén nog de luidspreker. De fysieke Windows-microfoon blijft **100% gesloten** tot het moment dat de gebruiker daadwerkelijk met de muis op *Spreken* klikt (of een geautoriseerd 30s-venster ingaat), en sluit direct weer bij loslaten. Bonus voor het vertrouwen van de eindgebruiker: ook het officiële microfoon-icoontje rechtsonder in de Windows 11-taakbalk gaat nu pas aan als onze rode balk brandt!
+2. **Officieel Windows 11 Manifest & `VS_VERSION_INFO` (`uhura.rc` + `uhura.manifest`):** Meegelinkt via `windres`, met expliciete `requestedExecutionLevel="asInvoker"`, Windows 10/11 OS-compatibiliteits-GUID, `PerMonitorV2` DPI-instelling en ingevulde `CompanyName` / `ProductName`.
+
+Na deze twee aanpassingen liet Windows Defender de `.exe` bij opstarten direct met rust.
+
+### Stap 3: Praktische Werkwijze voor Ontwikkelaars & Uitrol (Eerlijk Overzicht)
+
+Hoe ga je als zelfstandige embedded/C-ontwikkelaar om met Windows Defender en Code Signing?
+
+1. **Op je eigen ontwikkel-PC (10 seconden werk, 0 afhankelijkheid):**
+   - Zet tijdens het ontwikkelen één specifieke testmap op de uitsluitingslijst van Defender zodat tussentijdse builds nooit vertraagd of geblokkeerd worden (in een Admin-PowerShell: `Add-MpPreference -ExclusionPath "C:\UhuraTest"`).
+2. **Een stabiele versie naar familie sturen (€0, zonder certificaat-gedoe):**
+   - Sinds juni 2023 mogen certificaatuitgevers geen simpele `.pfx`-bestandjes meer verkopen; commerciële certificaten vereisen een fysieke FIPS USB-token of cloud-HSM van honderden euro's.
+   - Ook "gratis" open-source signing is minder simpel dan het klinkt: wie naar `signpath.io` gaat komt op de zakelijke verkooppagina (*"Book a Demo"*), en zelfs de aparte non-profit tak (**`signpath.org`**, *SignPath Foundation*) vereist een openbare release-historie, handmatige commissie-keuring, verplichte opbouw vanuit GitHub Actions (je kunt dus *niet* op je eigen pc signeren!) en zet *"SignPath Foundation"* als uitgever op je app.
+   - **Wat wél simpel en gratis werkt voor kleine verspreiding:** mocht een nieuwe release ooit toch een valse `!ml`-melding geven, dien die `.exe` dan éénmalig in via Microsofts gratis ontwikkelaarsportaal (*Microsoft Security Intelligence File Submission* → kies *Software developer*). Binnen enkele uren staat de SHA-256 hash wereldwijd op de witte lijst van Windows Defender. De ontvanger krijgt dan hooguit bij de allereerste keer het standaard blauwe Windows SmartScreen-schermpje (*"Meer informatie" → "Toch uitvoeren"*), zonder dat er ooit iets aan de virusscanner veranderd hoeft te worden.

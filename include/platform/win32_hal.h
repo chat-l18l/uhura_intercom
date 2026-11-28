@@ -117,6 +117,7 @@ typedef struct {
     int16_t           in_pcm[UHURA_WINMM_BUF_COUNT][UHURA_SAMPLES_PER_FRAME];
     int16_t           out_pcm[UHURA_WINMM_BUF_COUNT][UHURA_SAMPLES_PER_FRAME];
     atomic_bool       stop_requested;
+    atomic_bool       want_mic_active; /* On-demand mic: closed at idle for privacy & AV trust */
     WinAudioMode      mode;
     bool              has_capture_hw;
     bool              has_playback_hw;
@@ -128,6 +129,9 @@ NODISCARD WinHalError WinAudioHal_open_and_start(
     WinAudioHal_Owned *ctx,
     WinAudioConfigParams params
 );
+
+/* Opens/closes physical Windows microphone on-demand when PTT or 30s Care-Listen changes */
+void WinAudioHal_set_mic_active(WinAudioHal_Owned *ctx, bool active);
 
 void WinAudioHal_stop_and_close(WinAudioHal_Owned *ctx);
 

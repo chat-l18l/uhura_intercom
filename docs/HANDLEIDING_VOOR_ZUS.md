@@ -9,7 +9,8 @@ Hoi! Met dit kleine programmaatje kun je vanaf je Windows-pc of laptop direct pr
 Je hoeft niets te installeren:
 1. Zet het mapje met **`uhura.exe`** en **`uhura.txt`** op een handige plek (bijvoorbeeld op je Bureaublad).
 2. Dubbelklik op **`uhura.exe`**.
-3. Het intercom-venstertje verschijnt direct op je scherm. *(Bij de allereerste keer kan Windows Firewall vragen of `uhura.exe` met het netwerk mag praten — klik daar op **Toestaan**).*
+   - *Tip bij de allereerste keer:* Omdat we dit programmaatje zelf gebouwd hebben (en niet uit de Microsoft Store komt), kan Windows een blauw schermpje tonen (*"Windows heeft uw pc beschermd"*). Klik daar eenmalig op **Meer informatie** en daarna op **Toch uitvoeren**.
+3. Het intercom-venstertje verschijnt direct op je scherm. *(Vraagt Windows Firewall of `uhura.exe` met het netwerk mag praten? Klik dan op **Toestaan**).*
 
 ---
 
