@@ -6,6 +6,30 @@ enum {
     AUDIBLE_SOUND_PEAK_THRESHOLD = 450U
 };
 
+typedef struct {
+    NodeId caller_id;
+    NodeId resident_id;
+} ChallengeParties;
+
+typedef struct {
+    PacketKind       kind;
+    WireFlags        flags;
+    TalkSessionId    session;
+    SeqNum           seq;
+    TargetPeerMask   recipients;
+    ByteSlice_Loaned payload;
+} InternalTxParams;
+
+typedef struct {
+    StationId        sender;
+    PacketKind       kind;
+    WireFlags        flags;
+    TalkSessionId    session;
+    SeqNum           seq;
+    ByteSlice_Loaned payload;
+    MonotonicTimeUs  now;
+} VerifiedRxPacketParams;
+
 static void copy_station_name(char dst[UHURA_STATION_NAME_MAX], const char *src) {
     assert(dst != NULL);
     memset(dst, 0, (size_t)UHURA_STATION_NAME_MAX);
@@ -17,6 +41,14 @@ static void copy_station_name(char dst[UHURA_STATION_NAME_MAX], const char *src)
             break;
         }
         dst[i] = src[i];
+    }
+}
+
+static void encode_nonce_be64(uint8_t dst[UHURA_CHALLENGE_NONCE_BYTES], ChallengeNonce nonce) {
+    assert(dst != NULL);
+    for (size_t i = 0U; i < (size_t)UHURA_CHALLENGE_NONCE_BYTES; ++i) {
+        const uint32_t shift = (uint32_t)((7U - i) * 8U);
+        dst[i] = (uint8_t)((nonce.val >> shift) & 0xFFULL);
     }
 }
 
@@ -35,10 +67,13 @@ static ChallengeNonce generate_fresh_nonce(
 ) {
     assert(ctx != NULL);
     ctx->nonce_counter += 1ULL;
+    const uint64_t crypto_mix = ctx->crypto_enabled
+        ? (ctx->local_keypair.node_id.val ^ ((uint64_t)ctx->local_boot_salt.val << 17U))
+        : ((uint64_t)ctx->local_station.id << 48U);
     const uint64_t seed =
         now.us ^
         (ctx->nonce_counter * 0xD6E8FEB86659FD93ULL) ^
-        ((uint64_t)ctx->local_station.id << 48U) ^
+        crypto_mix ^
         ((uint64_t)challenger.id << 40U);
     uint64_t mixed = splitmix64(seed);
     if (mixed == 0ULL) {
@@ -50,16 +85,44 @@ static ChallengeNonce generate_fresh_nonce(
 static ChallengeNonce compute_challenge_response(
     ChallengeNonce challenge,
     TalkSessionId session,
-    StationId caller_station,
-    StationId resident_station
+    ChallengeParties parties
 ) {
     const uint64_t domain_bind =
         challenge.val ^
         ((uint64_t)session.id << 16U) ^
-        ((uint64_t)caller_station.id << 8U) ^
-        (uint64_t)resident_station.id ^
+        splitmix64(parties.caller_id.val ^ 0xA5A55A5AF0F00F0FULL) ^
+        parties.resident_id.val ^
         0x5548555243415245ULL; /* "UHURCARE" domain separator */
     return (ChallengeNonce){ .val = splitmix64(domain_bind) };
+}
+
+NODISCARD static NodeId identity_for_local(const IntercomCore_Owned *ctx) {
+    assert(ctx != NULL);
+    if (ctx->crypto_enabled) {
+        return ctx->local_keypair.node_id;
+    }
+    return (NodeId){ .val = (uint64_t)ctx->local_station.id };
+}
+
+NODISCARD static NodeId identity_for_peer_slot(const IntercomCore_Owned *ctx, StationId peer) {
+    assert(ctx != NULL);
+    if (ctx->crypto_enabled && StationId_is_valid(peer)) {
+        return ctx->peers[peer.id - 1U].node_id;
+    }
+    return (NodeId){ .val = (uint64_t)peer.id };
+}
+
+NODISCARD static bool is_node_in_listen_allowlist(const IntercomCore_Owned *ctx, NodeId node_id) {
+    assert(ctx != NULL);
+    if (node_id.val == 0ULL) {
+        return false;
+    }
+    for (uint8_t i = 0U; i < ctx->allowed_listen_count; ++i) {
+        if (ctx->allowed_listen_nodes[i].val == node_id.val) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool is_peer_authorized_for_listen(const IntercomCore_Owned *ctx, StationId peer) {
@@ -120,6 +183,62 @@ static void outbox_push_move(
     outbox->count = (uint16_t)(outbox->count + 1U);
 }
 
+static void emit_tx_packet(IntercomCore_Owned *ctx, InternalTxParams tx) {
+    assert(ctx != NULL);
+    if (tx.recipients.bits == 0U) {
+        return;
+    }
+
+    if (!ctx->crypto_enabled) {
+        WireDatagram_Owned dgram = {0};
+        const WireError err = WireProto_serialize(&dgram, (WireSerializeParams){
+            .kind    = tx.kind,
+            .sender  = ctx->local_station,
+            .flags   = tx.flags,
+            .session = tx.session,
+            .seq     = tx.seq,
+            .targets = tx.recipients,
+            .payload = tx.payload
+        });
+        if (err == WIRE_OK) {
+            outbox_push_move(&ctx->tx_outbox, tx.recipients, &dgram);
+        }
+        return;
+    }
+
+    /* 'UHUR' v2 Zero-Magic mode: seal individually per recipient peer */
+    for (uint8_t id = 1U; id <= (uint8_t)UHURA_MAX_PEERS; ++id) {
+        const StationId slot = { .id = id };
+        if (!TargetPeerMask_contains(tx.recipients, slot)) {
+            continue;
+        }
+
+        PeerInfo *peer            = &ctx->peers[id - 1U];
+        PeerCryptoSlot_Owned *pcr = &ctx->peer_crypto[id - 1U];
+        if (!peer->is_configured || !peer->has_crypto || !pcr->session.is_valid) {
+            continue;
+        }
+
+        peer->tx_counter.val += 1ULL;
+
+        WireDatagram_Owned sealed = {0};
+        const WireCryptoError cerr = WireCrypto_seal(&sealed, (WireCryptoSealParams){
+            .session          = &pcr->session,
+            .sender_node_id   = ctx->local_keypair.node_id,
+            .sender_boot_salt = ctx->local_boot_salt,
+            .counter          = peer->tx_counter,
+            .kind             = tx.kind,
+            .flags            = tx.flags,
+            .talk_session     = tx.session,
+            .seq              = tx.seq,
+            .payload          = tx.payload
+        });
+        if (cerr == WIRE_CRYPTO_OK) {
+            outbox_push_move(&ctx->tx_outbox, TargetPeerMask_from_station(slot), &sealed);
+        }
+    }
+}
+
 static void queue_control_packet_flagged(
     IntercomCore_Owned *ctx,
     PacketKind kind,
@@ -140,19 +259,14 @@ static void queue_control_packet_flagged(
         flag_bits = (uint8_t)(flag_bits | (uint8_t)WIRE_FLAG_ALL_CALL);
     }
 
-    WireDatagram_Owned dgram = {0};
-    const WireError err = WireProto_serialize(&dgram, (WireSerializeParams){
-        .kind    = kind,
-        .sender  = ctx->local_station,
-        .flags   = { .bits = flag_bits },
-        .session = ctx->tx_session,
-        .seq     = ctx->tx_seq,
-        .targets = recipients,
-        .payload = { .data = NULL, .len = 0U }
+    emit_tx_packet(ctx, (InternalTxParams){
+        .kind       = kind,
+        .flags      = { .bits = flag_bits },
+        .session    = ctx->tx_session,
+        .seq        = ctx->tx_seq,
+        .recipients = recipients,
+        .payload    = { .data = NULL, .len = 0U }
     });
-    if (err == WIRE_OK) {
-        outbox_push_move(&ctx->tx_outbox, recipients, &dgram);
-    }
 }
 
 static RxStreamSlot_Owned *find_or_bind_rx_slot(
@@ -261,6 +375,208 @@ NODISCARD CoreError IntercomCore_init(
     return CORE_OK;
 }
 
+void IntercomCore_wipe(IntercomCore_Owned *ctx) {
+    assert(ctx != NULL);
+    NodeKeypair_wipe(&ctx->local_keypair);
+    for (size_t i = 0U; i < (size_t)UHURA_MAX_PEERS; ++i) {
+        SharedSessionKey_wipe(&ctx->peer_crypto[i].session);
+    }
+    ctx->crypto_enabled = false;
+    ctx->is_initialized = false;
+}
+
+NODISCARD CoreError IntercomCore_enable_crypto(
+    IntercomCore_Owned * restrict ctx,
+    NodeKeypair_Owned * restrict local_keypair,
+    BootSessionSalt boot_salt
+) {
+    assert(ctx != NULL);
+    assert(ctx->is_initialized);
+    assert(local_keypair != NULL);
+
+    if (!local_keypair->is_valid || (local_keypair->node_id.val == 0ULL)) {
+        return CORE_ERR_CRYPTO_FAILED;
+    }
+
+    NodeKeypair_move(&ctx->local_keypair, local_keypair);
+    ctx->local_boot_salt = (boot_salt.val == 0U) ? (BootSessionSalt){ .val = 1U } : boot_salt;
+    ctx->crypto_enabled  = true;
+    return CORE_OK;
+}
+
+NODISCARD NodeId IntercomCore_local_node_id(const IntercomCore_Owned *ctx) {
+    assert(ctx != NULL);
+    assert(ctx->is_initialized);
+    if (!ctx->crypto_enabled) {
+        return (NodeId){ .val = 0ULL };
+    }
+    return ctx->local_keypair.node_id;
+}
+
+NODISCARD CoreError IntercomCore_set_node_listen_permission(
+    IntercomCore_Owned *ctx,
+    NodeListenPermissionParams params
+) {
+    assert(ctx != NULL);
+    assert(ctx->is_initialized);
+
+    if (params.peer_node_id.val == 0ULL) {
+        return CORE_ERR_UNKNOWN_PEER;
+    }
+
+    if (params.permission == LISTEN_PERM_ALLOWED) {
+        if (!is_node_in_listen_allowlist(ctx, params.peer_node_id)) {
+            if (ctx->allowed_listen_count >= (uint8_t)UHURA_MAX_PEERS) {
+                return CORE_ERR_PEERS_FULL;
+            }
+            ctx->allowed_listen_nodes[ctx->allowed_listen_count] = params.peer_node_id;
+            ctx->allowed_listen_count = (uint8_t)(ctx->allowed_listen_count + 1U);
+        }
+    } else {
+        for (uint8_t i = 0U; i < ctx->allowed_listen_count; ++i) {
+            if (ctx->allowed_listen_nodes[i].val == params.peer_node_id.val) {
+                const uint8_t last = (uint8_t)(ctx->allowed_listen_count - 1U);
+                ctx->allowed_listen_nodes[i]    = ctx->allowed_listen_nodes[last];
+                ctx->allowed_listen_nodes[last] = (NodeId){ .val = 0ULL };
+                ctx->allowed_listen_count       = last;
+                break;
+            }
+        }
+    }
+
+    /* Immediately synchronize any already-discovered slot matching this NodeId */
+    for (size_t i = 0U; i < (size_t)UHURA_MAX_PEERS; ++i) {
+        if (ctx->peers[i].is_configured &&
+            (ctx->peers[i].node_id.val == params.peer_node_id.val)) {
+            ctx->peers[i].listen_perm = params.permission;
+            if ((params.permission == LISTEN_PERM_DENIED) &&
+                (ctx->authorized_listener.id == ctx->peers[i].station.id)) {
+                IntercomCore_abort_care_listen(ctx);
+            }
+        }
+    }
+
+    return CORE_OK;
+}
+
+NODISCARD CoreError IntercomCore_find_peer_by_node_id(
+    const IntercomCore_Owned *ctx,
+    NodeId peer_node_id,
+    StationId *out_slot
+) {
+    assert(ctx != NULL);
+    assert(ctx->is_initialized);
+    assert(out_slot != NULL);
+
+    *out_slot = (StationId){ .id = 0U };
+    if (peer_node_id.val == 0ULL) {
+        return CORE_ERR_UNKNOWN_PEER;
+    }
+
+    for (size_t i = 0U; i < (size_t)UHURA_MAX_PEERS; ++i) {
+        if (ctx->peers[i].is_configured && (ctx->peers[i].node_id.val == peer_node_id.val)) {
+            *out_slot = ctx->peers[i].station;
+            return CORE_OK;
+        }
+    }
+    return CORE_ERR_UNKNOWN_PEER;
+}
+
+NODISCARD CoreError IntercomCore_upsert_discovered_peer(
+    IntercomCore_Owned *ctx,
+    DiscoveredPeerParams params,
+    StationId *out_slot
+) {
+    assert(ctx != NULL);
+    assert(ctx->is_initialized);
+    assert(out_slot != NULL);
+    *out_slot = (StationId){ .id = 0U };
+
+    if (!ctx->crypto_enabled ||
+        !ctx->local_keypair.is_valid ||
+        (params.peer_node_id.val == 0ULL) ||
+        (params.peer_node_id.val == ctx->local_keypair.node_id.val)) {
+        return CORE_ERR_CRYPTO_FAILED;
+    }
+
+    /* Enforce cryptographic binding: NodeId MUST match PublicKey */
+    const NodeId expected_id = CryptoIdentity_node_id_from_pubkey(params.peer_pubkey);
+    if (expected_id.val != params.peer_node_id.val) {
+        return CORE_ERR_CRYPTO_FAILED;
+    }
+
+    /* 1. Check if peer NodeId is already bound to a local slot */
+    for (size_t i = 0U; i < (size_t)UHURA_MAX_PEERS; ++i) {
+        PeerInfo *peer = &ctx->peers[i];
+        if (peer->is_configured && (peer->node_id.val == params.peer_node_id.val)) {
+            peer->last_seen = params.now;
+            peer->ever_seen = true;
+            peer->boot_salt = params.peer_boot_salt;
+            if ((params.station_name != NULL) && (params.station_name[0] != '\0')) {
+                copy_station_name(peer->name, params.station_name);
+            }
+            /* Reset anti-replay window ONLY if peer's BootSessionSalt changed (cold reboot!) */
+            ReplayWindow_update_boot_salt(
+                &ctx->peer_crypto[i].replay_win,
+                params.peer_boot_salt
+            );
+            *out_slot = peer->station;
+            return CORE_OK;
+        }
+    }
+
+    /* 2. Allocate first free local button slot 1..16 */
+    size_t free_idx = (size_t)UHURA_MAX_PEERS;
+    for (size_t i = 0U; i < (size_t)UHURA_MAX_PEERS; ++i) {
+        if (!ctx->peers[i].is_configured) {
+            free_idx = i;
+            break;
+        }
+    }
+    if (free_idx >= (size_t)UHURA_MAX_PEERS) {
+        return CORE_ERR_PEERS_FULL;
+    }
+
+    SharedSessionKey_Owned derived_sess = {0};
+    const CryptoError derr = CryptoIdentity_derive_session_key(
+        &ctx->local_keypair,
+        params.peer_pubkey,
+        &derived_sess
+    );
+    if (derr != CRYPTO_OK) {
+        return CORE_ERR_CRYPTO_FAILED;
+    }
+
+    const StationId assigned = { .id = (uint8_t)(free_idx + 1U) };
+    PeerInfo *peer           = &ctx->peers[free_idx];
+    PeerCryptoSlot_Owned *pc = &ctx->peer_crypto[free_idx];
+
+    peer->station       = assigned;
+    peer->node_id       = params.peer_node_id;
+    peer->boot_salt     = params.peer_boot_salt;
+    peer->tx_counter    = (PacketCounter){ .val = 0ULL };
+    peer->last_seen     = params.now;
+    peer->listen_perm   = is_node_in_listen_allowlist(ctx, params.peer_node_id)
+                          ? LISTEN_PERM_ALLOWED
+                          : LISTEN_PERM_DENIED;
+    peer->is_configured = true;
+    peer->ever_seen     = true;
+    peer->has_crypto    = true;
+    copy_station_name(peer->name, params.station_name);
+
+    pc->session = derived_sess;
+    SharedSessionKey_wipe(&derived_sess);
+    ReplayWindow_init(&pc->replay_win, params.peer_boot_salt);
+
+    ctx->configured_peers = TargetPeerMask_with_station(ctx->configured_peers, assigned);
+    if (ctx->selected_targets.bits == 0U) {
+        ctx->selected_targets = TargetPeerMask_from_station(assigned);
+    }
+
+    *out_slot = assigned;
+    return CORE_OK;
+}
+
 NODISCARD CoreError IntercomCore_register_peer(
     IntercomCore_Owned *ctx,
     PeerRegisterParams params
@@ -279,9 +595,11 @@ NODISCARD CoreError IntercomCore_register_peer(
     }
 
     ctx->peers[idx].station       = params.station;
+    ctx->peers[idx].node_id       = (NodeId){ .val = 0ULL };
     ctx->peers[idx].listen_perm   = LISTEN_PERM_DENIED; /* Hard default: NEVER allow remote mic */
     ctx->peers[idx].is_configured = true;
     ctx->peers[idx].ever_seen     = false;
+    ctx->peers[idx].has_crypto    = false;
     ctx->peers[idx].last_seen     = (MonotonicTimeUs){ .us = 0ULL };
     copy_station_name(ctx->peers[idx].name, params.name);
 
@@ -466,61 +784,65 @@ void IntercomCore_abort_care_listen(IntercomCore_Owned *ctx) {
 
 static void handle_incoming_listen_challenge(
     IntercomCore_Owned *ctx,
-    const WirePacketView_Loaned *pkt
+    StationId sender,
+    TalkSessionId session,
+    ByteSlice_Loaned payload
 ) {
     assert(ctx != NULL);
-    assert(pkt != NULL);
 
     /* Only respond if WE initiated this exact Care-Call session to this peer */
-    if (!TargetPeerMask_contains(ctx->care_call_targets, pkt->sender) ||
-        (pkt->session.id != ctx->care_call_session.id)) {
+    if (!TargetPeerMask_contains(ctx->care_call_targets, sender) ||
+        (session.id != ctx->care_call_session.id)) {
         return;
     }
 
     ChallengeNonce challenge = {0};
-    if (WireProto_parse_nonce(pkt->payload, &challenge) != WIRE_OK) {
+    if (WireProto_parse_nonce(payload, &challenge) != WIRE_OK) {
         return;
     }
 
     const ChallengeNonce response = compute_challenge_response(
         challenge,
-        pkt->session,
-        ctx->local_station,
-        pkt->sender
+        session,
+        (ChallengeParties){
+            .caller_id   = identity_for_local(ctx),
+            .resident_id = identity_for_peer_slot(ctx, sender)
+        }
     );
 
-    const TargetPeerMask reply_target = TargetPeerMask_from_station(pkt->sender);
-    WireDatagram_Owned confirm_dgram = {0};
-    if (WireProto_serialize_nonce(&confirm_dgram, (WireNonceSerializeParams){
-            .kind    = PACKET_KIND_LISTEN_CONFIRM,
-            .sender  = ctx->local_station,
-            .session = pkt->session,
-            .targets = reply_target,
-            .nonce   = response
-        }) == WIRE_OK) {
-        outbox_push_move(&ctx->tx_outbox, reply_target, &confirm_dgram);
-    }
+    uint8_t nonce_bytes[UHURA_CHALLENGE_NONCE_BYTES];
+    encode_nonce_be64(nonce_bytes, response);
+
+    emit_tx_packet(ctx, (InternalTxParams){
+        .kind       = PACKET_KIND_LISTEN_CONFIRM,
+        .flags      = { .bits = (uint8_t)WIRE_FLAG_CARE_CALL },
+        .session    = session,
+        .seq        = { .num = 0U },
+        .recipients = TargetPeerMask_from_station(sender),
+        .payload    = { .data = nonce_bytes, .len = sizeof(nonce_bytes) }
+    });
 }
 
 static void handle_incoming_listen_confirm(
     IntercomCore_Owned *ctx,
-    const WirePacketView_Loaned *pkt,
+    StationId sender,
+    TalkSessionId session,
+    ByteSlice_Loaned payload,
     MonotonicTimeUs now
 ) {
     assert(ctx != NULL);
-    assert(pkt != NULL);
 
     if (!ctx->pending_challenge.is_pending ||
-        (pkt->sender.id != ctx->pending_challenge.challenger.id) ||
-        (pkt->session.id != ctx->pending_challenge.session.id) ||
+        (sender.id != ctx->pending_challenge.challenger.id) ||
+        (session.id != ctx->pending_challenge.session.id) ||
         (now.us > ctx->pending_challenge.expires_at.us) ||
-        !is_peer_authorized_for_listen(ctx, pkt->sender)) {
+        !is_peer_authorized_for_listen(ctx, sender)) {
         ctx->unauthorized_listen_attempts += 1U;
         return;
     }
 
     ChallengeNonce provided = {0};
-    if (WireProto_parse_nonce(pkt->payload, &provided) != WIRE_OK) {
+    if (WireProto_parse_nonce(payload, &provided) != WIRE_OK) {
         ctx->unauthorized_listen_attempts += 1U;
         return;
     }
@@ -528,8 +850,10 @@ static void handle_incoming_listen_confirm(
     const ChallengeNonce expected = compute_challenge_response(
         ctx->pending_challenge.nonce,
         ctx->pending_challenge.session,
-        pkt->sender,
-        ctx->local_station
+        (ChallengeParties){
+            .caller_id   = identity_for_peer_slot(ctx, sender),
+            .resident_id = identity_for_local(ctx)
+        }
     );
 
     if (provided.val != expected.val) {
@@ -540,7 +864,7 @@ static void handle_incoming_listen_confirm(
     /* Valid live confirmation! Consume challenge immediately (one-time anti-replay!) */
     ctx->pending_challenge = (PendingListenChallenge){0};
 
-    ctx->authorized_listener = pkt->sender;
+    ctx->authorized_listener = sender;
     ctx->tx_session.id      += 1U;
     ctx->tx_seq.num          = 0U;
 
@@ -551,27 +875,74 @@ static void handle_incoming_listen_confirm(
     assert(is_peer_authorized_for_listen(ctx, ctx->authorized_listener));
 }
 
-void IntercomCore_on_rx_datagram(
+/* Attempts 4-step DoS funnel + Poly1305 unlock against a single peer slot */
+NODISCARD static bool try_open_v2_from_peer(
     IntercomCore_Owned *ctx,
-    IntercomRxDatagramParams params
+    size_t peer_idx,
+    ByteSlice_Loaned raw_datagram,
+    WireCryptoDecryptedPacket_Owned *out_decrypted
 ) {
     assert(ctx != NULL);
-    assert(ctx->is_initialized);
+    assert(out_decrypted != NULL);
+    assert(peer_idx < (size_t)UHURA_MAX_PEERS);
 
-    WirePacketView_Loaned pkt = {0};
-    const WireError parse_err = WireProto_parse(params.raw_datagram, &pkt);
-    if (parse_err != WIRE_OK) {
-        ctx->rx_dropped_packets += 1U;
-        return;
+    const PeerInfo *peer     = &ctx->peers[peer_idx];
+    PeerCryptoSlot_Owned *pc = &ctx->peer_crypto[peer_idx];
+    if (!peer->is_configured || !peer->has_crypto || !pc->session.is_valid) {
+        return false;
     }
 
-    if (pkt.sender.id == ctx->local_station.id) {
-        return;
+    /* Step 1+2: Length check + BLAKE2b header unmask + SenderShortId match */
+    WireCryptoUnmaskedHeader hdr = {0};
+    if (WireCrypto_unmask_header(
+            (WireCryptoUnmaskParams){
+                .session      = &pc->session,
+                .raw_datagram = raw_datagram
+            },
+            &hdr
+        ) != WIRE_CRYPTO_OK) {
+        return false;
     }
+
+    const SenderShortId expected_short = WireCrypto_short_id_from_node(peer->node_id);
+    if (hdr.sender_short_id.val != expected_short.val) {
+        return false;
+    }
+
+    /* Step 3: Read-only 64-bit Anti-Replay check BEFORE MAC (never mutates on fake packet!) */
+    if (!ReplayWindow_check(&pc->replay_win, hdr.counter)) {
+        return false;
+    }
+
+    /* Step 4: Constant-time Poly1305 verification + XChaCha20 decryption */
+    if (WireCrypto_open(
+            (WireCryptoOpenParams){
+                .session              = &pc->session,
+                .expected_sender_id   = peer->node_id,
+                .expected_sender_salt = peer->boot_salt,
+                .unmasked_counter     = hdr.counter,
+                .raw_datagram         = raw_datagram
+            },
+            out_decrypted
+        ) != WIRE_CRYPTO_OK) {
+        return false;
+    }
+
+    /* Commit anti-replay counter ONLY after cryptographic proof succeeded */
+    ReplayWindow_accept(&pc->replay_win, hdr.counter);
+    return true;
+}
+
+static void process_verified_rx_packet(
+    IntercomCore_Owned *ctx,
+    VerifiedRxPacketParams pkt
+) {
+    assert(ctx != NULL);
+    assert(StationId_is_valid(pkt.sender));
 
     const size_t sender_idx = (size_t)(pkt.sender.id - 1U);
     if (ctx->peers[sender_idx].is_configured) {
-        ctx->peers[sender_idx].last_seen = params.now;
+        ctx->peers[sender_idx].last_seen = pkt.now;
         ctx->peers[sender_idx].ever_seen = true;
     }
 
@@ -579,17 +950,13 @@ void IntercomCore_on_rx_datagram(
         return;
     }
 
-    if (!TargetPeerMask_contains(pkt.targets, ctx->local_station)) {
-        return;
-    }
-
     if (pkt.kind == PACKET_KIND_LISTEN_CHALLENGE) {
-        handle_incoming_listen_challenge(ctx, &pkt);
+        handle_incoming_listen_challenge(ctx, pkt.sender, pkt.session, pkt.payload);
         return;
     }
 
     if (pkt.kind == PACKET_KIND_LISTEN_CONFIRM) {
-        handle_incoming_listen_confirm(ctx, &pkt, params.now);
+        handle_incoming_listen_confirm(ctx, pkt.sender, pkt.session, pkt.payload, pkt.now);
         return;
     }
 
@@ -616,7 +983,7 @@ void IntercomCore_on_rx_datagram(
         /* Emergency 100% Volume Override during authorized Care Call! */
         AudioDsp_set_playback_gain_mode(&ctx->audio_dsp, GAIN_MODE_EMERGENCY_FULL);
         ctx->care_volume_override_until = (MonotonicTimeUs){
-            .us = params.now.us + (uint64_t)UHURA_CARE_OVERRIDE_HOLD_US
+            .us = pkt.now.us + (uint64_t)UHURA_CARE_OVERRIDE_HOLD_US
         };
 
         /* If caregiver speaks again during the 30s listen window, pause mic so resident hears! */
@@ -628,7 +995,7 @@ void IntercomCore_on_rx_datagram(
         }
     }
 
-    RxStreamSlot_Owned *slot = find_or_bind_rx_slot(ctx, pkt.sender, params.now);
+    RxStreamSlot_Owned *slot = find_or_bind_rx_slot(ctx, pkt.sender, pkt.now);
     if (slot == NULL) {
         ctx->rx_dropped_packets += 1U;
         return;
@@ -661,26 +1028,26 @@ void IntercomCore_on_rx_datagram(
                 ctx->last_challenged_sender  = pkt.sender;
                 ctx->last_challenged_session = pkt.session;
 
-                const ChallengeNonce nonce = generate_fresh_nonce(ctx, pkt.sender, params.now);
+                const ChallengeNonce nonce = generate_fresh_nonce(ctx, pkt.sender, pkt.now);
                 ctx->pending_challenge = (PendingListenChallenge){
                     .challenger = pkt.sender,
                     .session    = pkt.session,
                     .nonce      = nonce,
-                    .expires_at = { .us = params.now.us + (uint64_t)UHURA_CHALLENGE_TIMEOUT_US },
+                    .expires_at = { .us = pkt.now.us + (uint64_t)UHURA_CHALLENGE_TIMEOUT_US },
                     .is_pending = true
                 };
 
-                const TargetPeerMask ch_target = TargetPeerMask_from_station(pkt.sender);
-                WireDatagram_Owned ch_dgram = {0};
-                if (WireProto_serialize_nonce(&ch_dgram, (WireNonceSerializeParams){
-                        .kind    = PACKET_KIND_LISTEN_CHALLENGE,
-                        .sender  = ctx->local_station,
-                        .session = pkt.session,
-                        .targets = ch_target,
-                        .nonce   = nonce
-                    }) == WIRE_OK) {
-                    outbox_push_move(&ctx->tx_outbox, ch_target, &ch_dgram);
-                }
+                uint8_t nonce_bytes[UHURA_CHALLENGE_NONCE_BYTES];
+                encode_nonce_be64(nonce_bytes, nonce);
+
+                emit_tx_packet(ctx, (InternalTxParams){
+                    .kind       = PACKET_KIND_LISTEN_CHALLENGE,
+                    .flags      = { .bits = (uint8_t)WIRE_FLAG_CARE_CALL },
+                    .session    = pkt.session,
+                    .seq        = { .num = 0U },
+                    .recipients = TargetPeerMask_from_station(pkt.sender),
+                    .payload    = { .data = nonce_bytes, .len = sizeof(nonce_bytes) }
+                });
             }
         }
         return;
@@ -699,6 +1066,92 @@ void IntercomCore_on_rx_datagram(
     if (was_idle || (push_res == JITTER_PUSH_NEW_SESSION)) {
         OpusDecoder_reset(&slot->decoder);
     }
+}
+
+void IntercomCore_on_rx_datagram(
+    IntercomCore_Owned *ctx,
+    IntercomRxDatagramParams params
+) {
+    assert(ctx != NULL);
+    assert(ctx->is_initialized);
+
+    if (ctx->crypto_enabled) {
+        /* Strict 'UHUR' v2 Zero-Magic mode: reject anything outside 44..300B or unencrypted */
+        if ((params.raw_datagram.data == NULL) ||
+            (params.raw_datagram.len < (size_t)UHURA_WIRE_V2_MIN_BYTES) ||
+            (params.raw_datagram.len > (size_t)UHURA_WIRE_V2_MAX_BYTES)) {
+            ctx->rx_dropped_packets += 1U;
+            return;
+        }
+
+        WireCryptoDecryptedPacket_Owned decrypted = {0};
+        StationId matched_sender = { .id = 0U };
+        size_t tried_idx         = (size_t)UHURA_MAX_PEERS;
+
+        /* O(1) fast path when UDP endpoint already maps to a known peer slot */
+        if (StationId_is_valid(params.hinted_sender)) {
+            tried_idx = (size_t)(params.hinted_sender.id - 1U);
+            if (try_open_v2_from_peer(ctx, tried_idx, params.raw_datagram, &decrypted)) {
+                matched_sender = params.hinted_sender;
+            }
+        }
+
+        /* Fallback scan across active crypto peers (handles Authenticated IP Roaming) */
+        if (!StationId_is_valid(matched_sender)) {
+            for (size_t i = 0U; i < (size_t)UHURA_MAX_PEERS; ++i) {
+                if (i == tried_idx) {
+                    continue;
+                }
+                if (try_open_v2_from_peer(ctx, i, params.raw_datagram, &decrypted)) {
+                    matched_sender = ctx->peers[i].station;
+                    break;
+                }
+            }
+        }
+
+        if (!StationId_is_valid(matched_sender) || !decrypted.is_valid) {
+            ctx->rx_dropped_packets += 1U;
+            return;
+        }
+
+        process_verified_rx_packet(ctx, (VerifiedRxPacketParams){
+            .sender  = matched_sender,
+            .kind    = decrypted.kind,
+            .flags   = decrypted.flags,
+            .session = decrypted.session,
+            .seq     = decrypted.seq,
+            .payload = WireCryptoDecryptedPacket_loan_payload(&decrypted),
+            .now     = params.now
+        });
+        return;
+    }
+
+    /* Legacy / non-crypto v1 mode */
+    WirePacketView_Loaned pkt = {0};
+    const WireError parse_err = WireProto_parse(params.raw_datagram, &pkt);
+    if (parse_err != WIRE_OK) {
+        ctx->rx_dropped_packets += 1U;
+        return;
+    }
+
+    if (pkt.sender.id == ctx->local_station.id) {
+        return;
+    }
+
+    if ((pkt.kind != PACKET_KIND_HEARTBEAT) &&
+        !TargetPeerMask_contains(pkt.targets, ctx->local_station)) {
+        return;
+    }
+
+    process_verified_rx_packet(ctx, (VerifiedRxPacketParams){
+        .sender  = pkt.sender,
+        .kind    = pkt.kind,
+        .flags   = pkt.flags,
+        .session = pkt.session,
+        .seq     = pkt.seq,
+        .payload = pkt.payload,
+        .now     = params.now
+    });
 }
 
 void IntercomCore_tick_10ms(
@@ -833,20 +1286,14 @@ void IntercomCore_tick_10ms(
                 flag_bits |= (uint8_t)WIRE_FLAG_CARE_CALL;
             }
 
-            WireDatagram_Owned dgram = {0};
-            const WireError wire_err = WireProto_serialize(&dgram, (WireSerializeParams){
-                .kind    = PACKET_KIND_AUDIO,
-                .sender  = ctx->local_station,
-                .flags   = { .bits = flag_bits },
-                .session = encoded.session,
-                .seq     = encoded.seq,
-                .targets = tx_recipients,
-                .payload = EncodedFrame_loan(&encoded)
+            emit_tx_packet(ctx, (InternalTxParams){
+                .kind       = PACKET_KIND_AUDIO,
+                .flags      = { .bits = flag_bits },
+                .session    = encoded.session,
+                .seq        = encoded.seq,
+                .recipients = tx_recipients,
+                .payload    = EncodedFrame_loan(&encoded)
             });
-
-            if (wire_err == WIRE_OK) {
-                outbox_push_move(&ctx->tx_outbox, tx_recipients, &dgram);
-            }
             ctx->tx_seq.num += 1U;
         }
     }

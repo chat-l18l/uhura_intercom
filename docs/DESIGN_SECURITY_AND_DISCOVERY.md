@@ -1,6 +1,6 @@
 # Ontwerp: `'UHUR'` v2 Beveiliging, Zero-Magic Stealth, NAT-Traversal & Kringen
 
-**Status:** Architectuurplan voor Fase 3 & 4 (nog geen v2 C-code geschreven)  
+**Status:** `'UHUR'` v2 AEAD, `NodeId`, Anti-Replay & Multi-NIC Off-Grid `LAN_BEACON` geïmplementeerd en geverifieerd op Linux & Windows 11 (`9/9` unit-testsuites); Amsterdam Switchboard volgt in Fase 5.  
 **Kernvereiste:** Volledige eind-tot-eind encryptie, immuniteit tegen CPU-DoS en firewall-filtering (DPI), 100% bestand tegen pakketverlies, **zonder zware externe bibliotheken** (bouwtijd blijft ~2 seconden).
 
 ---

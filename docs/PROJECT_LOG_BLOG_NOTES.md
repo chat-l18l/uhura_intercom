@@ -176,3 +176,22 @@ Je zou denken dat je zonder server de Kringen of de versleuteling moet uitschake
 Nog een klassieker waar veel IoT-producten op sneuvelen: na een stroomstoring in de wijk zonder internet start een ESP32 of Raspberry Pi op zonder *NTP-tijdserver*, waardoor de interne klok op `1 januari 1970` denkt te staan. Protocollen die op kalendertijd of certificaten met verloopdatum leunen, weigeren dan elke dienst.
 
 UHURA gebruikt daarom **nergens in de code kalendertijd**: alle timers tellen puur in relatieve microseconden sinds het opstarten, en een vers willekeurig getal uit de hardware-ruisgenerator (`BootSessionSalt`) bij elke start zorgt dat de beveiliging na een stroomonderbreking direct weer synchroon loopt. Zelfs als er helemáál geen router meer is en er alleen nog een los 12V Wi-Fi access-point aan een accu hangt, geven de kastjes zichzelf een `169.254.x.x` link-local adres en blijven zolder, woonkamer en schuur gewoon verbonden.
+
+
+---
+
+## Aflevering / Thema 9: Drie Bugs die we Vóór het Compileren Vingen dankzij *Design-First* (en een vleugje 4711)
+
+Tijdens de daadwerkelijke bouw van de Off-Grid LAN Discovery en `'UHUR'` v2 encryptie voor Linux én Windows 11 kwamen tijdens de *Design-First* stap drie subtiele systeemproblemen boven tafel die in een klassiek "eerst typen, later debuggen"-traject uren speurwerk met Wireshark hadden gekost:
+
+1. **De Asymmetrische Knoppen-valkuil bij Automatische Ontdekking:**
+   Zonder centrale server ontdekt het kastje op *Zolder* misschien eerst *Ma* (knop 1) en daarna *Zus* (knop 2), terwijl *Ma* eerst *Zus* (knop 1) en daarna *Zolder* (knop 2) hoort opstarten. Als een audiopakket op de draad nog steeds "Ik ben post #1 en ik praat tegen post #2" zou roepen, raken beide kanten compleet in de war — en zou zelfs de `ChallengeNonce` van de 30-seconden welzijnsoproep falen!
+   - *De oplossing:* Elk `'UHUR'` v2 pakket wordt **1-op-1 per ontvanger** versleuteld met hun onderlinge `X25519`-sessiesleutel en de welzijns-challenge wordt gebonden aan de onveranderlijke 64-bit `NodeId`'s in plaats van aan knopnummers. Gevolg: elk kastje mag zijn knoppen vrij indelen én *Zus* kan een 1-op-1 gesprek tussen *Zolder* en *Ma* cryptografisch niet eens meeluisteren.
+2. **Richtings- en Stroomuitval-botsing van de AEAD Nonce:**
+   Twee posten leiden uit `X25519` dezelfde gedeelde sleutel af én beginnen allebei bij pakketteller `1`. Zouden beide richtingen simpelweg teller `1` als nonce gebruiken (of zou de schuur na een stroomstoring zonder klok opnieuw bij teller `1` beginnen), dan hergebruik je een stream-cipher nonce onder dezelfde sleutel — een doodzonde in de cryptografie.
+   - *De oplossing:* De 24-byte `XChaCha20` nonce bestaat uit `SenderNodeId (8B) || SenderBootSalt (4B) || PacketCounter (8B) || "UHV2" (4B)`. Daarmee zijn zowel heen- en terugverkeer als koude herstarts na stroomuitval wiskundig gegarandeerd uniek.
+3. **Waarom een moderne Windows 11 Ontwikkel-PC op de Verkeerde Netwerkkaart Schreeuwt:**
+   Op een Windows 11 pc met WSL2 of Docker draaien onder de motorkap meerdere virtuele switches (`172.x.x.x`) naast de echte Wi-Fi- of Ethernet-adapter (`192.168.x.x`). Een standaard `255.255.255.255` broadcast verdwijnt op Windows rücksichtslos in de virtuele WSL-adapter, zodat de Linux-pc in de kamer ernaast nooit één pakket ziet.
+   - *De oplossing:* Zowel op Linux (`ioctl(SIOCGIFCONF)`) als op Windows 11 (`GetIpAddrTable()` uit `iphlpapi.dll`) leest UHURA zónder één enkele `malloc` alle actieve fysieke en virtuele IPv4-adapters uit op een stackbuffer en stuurt het 108-byte ontdekkingsbaken gericht op élk subnet naar buiten. Gevolg: nog geen `911 KB` voor de complete Windows `.exe` (inclusief Opus én Monocypher, `0` externe DLL's) en binnen een fractie van een seconde automatische koppeling.
+4. **En waarom poort `4711`?**
+   Naast dat UDP-poort `4710` (Discovery) en `4711` (Audio) keurig vrij in de onbevoorrechte *IANA User Ports* liggen, is **`4711`** natuurlijk een knipoog naar het klassieke programmeurs-voorbeeldgetal én naar het flesje *Echt Kölnisch Wasser 4711* op de wastafel bij oma.

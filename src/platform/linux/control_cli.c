@@ -135,12 +135,13 @@ void CliControl_render_status(const CliControl_Owned *ctx, CliStatusRenderParams
     const TargetPeerMask talkers = IntercomCore_active_talkers(params.core);
     const TargetPeerMask audible = IntercomCore_audible_talkers(params.core);
     const char *self_label       = (params.local_name != NULL) ? params.local_name : "Post";
+    const char *kring_label      = (params.primary_kring != NULL) ? params.primary_kring : "thuis";
 
     (void)fprintf(
         stdout,
-        "\r\033[2K[#%u %s] %-31s | Vol:%u%%%s | [",
-        (unsigned int)params.core->local_station.id,
+        "\r\033[2K[%s | Kring:%s] %-28s | Vol:%u%%%s | [",
         self_label,
+        kring_label,
         state_buf,
         (unsigned int)eff_vol.pct,
         is_emerg_vol ? "(NOOD!)" : ""
@@ -183,6 +184,10 @@ void CliControl_render_status(const CliControl_Owned *ctx, CliStatusRenderParams
         );
     }
 
-    (void)fprintf(stdout, "] (Spatie=PTT, w=Welzijn+30s, x=StopMic, -/+=Vol, q=Uit)");
+    if (first) {
+        (void)fprintf(stdout, "zoeken op LAN...");
+    }
+
+    (void)fprintf(stdout, "] (Spatie=PTT, w=Welzijn+30s, x=Stop, 1-9=Kies, q=Uit)");
     (void)fflush(stdout);
 }

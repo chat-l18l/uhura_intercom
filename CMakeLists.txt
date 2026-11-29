@@ -60,10 +60,21 @@ endif()
 # ---------------------------------------------------------------------------
 # Pure Platform-Independent Core Library (0 OS / socket / audio-driver headers)
 # ---------------------------------------------------------------------------
+add_library(uhura_monocypher STATIC
+    src/core/crypto/monocypher.c
+)
+target_include_directories(uhura_monocypher
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/crypto
+)
+
 add_library(uhura_core STATIC
     src/core/types.c
     src/core/audio_dsp.c
+    src/core/crypto_identity.c
+    src/core/lan_beacon.c
     src/core/wire_proto.c
+    src/core/wire_crypto.c
     src/core/spsc_pcm_ring.c
     src/core/opus_codec.c
     src/core/jitter_buffer.c
@@ -85,6 +96,7 @@ target_link_libraries(uhura_core
     PUBLIC
         ${UHURA_OPUS_TARGET}
     PRIVATE
+        uhura_monocypher
         uhura_strict_warnings
 )
 
@@ -96,13 +108,17 @@ if(UHURA_BUILD_APP AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Threads REQUIRED)
 
     add_executable(uhura
+        src/platform/linux/identity_linux.c
         src/platform/linux/net_udp.c
         src/platform/linux/audio_alsa.c
         src/platform/linux/control_cli.c
         src/platform/linux/main_linux.c
     )
 
-    target_compile_definitions(uhura PRIVATE _POSIX_C_SOURCE=200809L)
+    target_compile_definitions(uhura PRIVATE
+        _POSIX_C_SOURCE=200809L
+        _DEFAULT_SOURCE
+    )
 
     target_include_directories(uhura
         PRIVATE
@@ -124,6 +140,7 @@ endif()
 # ---------------------------------------------------------------------------
 if(UHURA_BUILD_APP AND CMAKE_SYSTEM_NAME STREQUAL "Windows")
     add_executable(uhura WIN32
+        src/platform/win32/identity_win32.c
         src/platform/win32/net_winsock.c
         src/platform/win32/audio_winmm.c
         src/platform/win32/main_win32.c
@@ -149,6 +166,8 @@ if(UHURA_BUILD_APP AND CMAKE_SYSTEM_NAME STREQUAL "Windows")
         PRIVATE
             uhura_core
             ws2_32
+            iphlpapi
+            bcrypt
             winmm
             gdi32
             user32
@@ -176,6 +195,8 @@ if(UHURA_BUILD_TESTS)
     endfunction()
 
     uhura_add_test(test_wire_proto        tests/test_wire_proto.c)
+    uhura_add_test(test_crypto_beacon     tests/test_crypto_beacon.c)
+    uhura_add_test(test_wire_crypto       tests/test_wire_crypto.c)
     uhura_add_test(test_spsc_pcm_ring     tests/test_spsc_pcm_ring.c)
     uhura_add_test(test_jitter_buffer     tests/test_jitter_buffer.c)
     uhura_add_test(test_opus_codec        tests/test_opus_codec.c)

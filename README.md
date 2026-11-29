@@ -46,10 +46,11 @@ Het vak van de ICT'er verschuift fundamenteel: **het intypen van regels code is 
 
 | Eigenschap | Invulling |
 |---|---|
-| **Doelhardware (3 Targets)** | **1. ESP32 / ESP32-S3** (8 MB PSRAM, I2S mics + DAC, `MCP23017` knoppen/LEDs)<br>**2. Linux Native** (`x86_64` PC/server, `aarch64` Raspberry Pi & NVIDIA Jetson)<br>**3. Windows 11 Native** (standalone `< 500 KB` `uhura.exe` op WASAPI + Winsock2 + Win32 GUI/Tray, zie [docs/DESIGN_WINDOWS_CLIENT.md](./docs/DESIGN_WINDOWS_CLIENT.md)) |
+| **Doelhardware (3 Targets)** | **1. ESP32 / ESP32-S3** (8 MB PSRAM, I2S mics + DAC, `MCP23017` knoppen/LEDs)<br>**2. Linux Native** (`x86_64` PC/server, `aarch64` Raspberry Pi & NVIDIA Jetson)<br>**3. Windows 11 Native** (standalone `~911 KB` `uhura.exe` zonder externe DLL's, zie [docs/DESIGN_WINDOWS_CLIENT.md](./docs/DESIGN_WINDOWS_CLIENT.md)) |
 | **Audioprofiel** | **Opus** (`48 kHz` mono, `10 ms` frames = `480` samples/pakket), inclusief in-band **FEC** en **Packet Loss Concealment (PLC)** |
-| **Geheugenmodel** | **0 dynamische allocaties (`malloc`/`free`)** — zelfs `libopus` draait op statisch uitgelijnde buffers (~290 KB totaal) |
-| **Externe Dependencies** | **Alleen `libopus`** (plus straks 2 losse C-bestanden van *Monocypher* ~15 KB voor v2 encryptie — **0 zware frameworks of OpenSSL**) |
+| **Beveiliging & Off-Grid LAN** | **Monocypher 4.0.2** (`X25519` + `XChaCha20-Poly1305` + `BLAKE2b` header-maskering): ~84B Zero-Magic pakketten + `108B` Multi-NIC `LAN_BEACON` (poort `4710`) |
+| **Geheugenmodel** | **0 dynamische allocaties (`malloc`/`free`)** — zowel `core/` als de Linux- en Windows-HAL draaien 100% op statische en stack-begrensde buffers |
+| **Externe Dependencies** | **Alleen `libopus`** (plus 2 losse C-bestanden `monocypher.c/.h` direct in `src/core/crypto/` — **0 zware frameworks of OpenSSL**) |
 | **Codeerstandaard** | Strikte **C23** (`-Wall -Wextra -Werror -Wpedantic -Wconversion -Wvla`), expliciet `_Owned` / `_Loaned` eigenaarschap, Strong Types, Parameter Object Pattern en **0 globale variabelen** |
 
 ---
@@ -59,77 +60,42 @@ Het vak van de ICT'er verschuift fundamenteel: **het intypen van regels code is 
 Dit project gebruikt [Pixi](https://pixi.sh) zodat de volledige C23-toolchain (`cmake`, `ninja`, `c-compiler`, `libopus`, `alsa-lib`) op zowel `linux-64` (`x86_64`) als `linux-aarch64` (Raspberry Pi / Jetson) met één commando identiek werkt:
 
 ```bash
-# Configureer, compileer (onder strikte -Werror vlaggen) en draai alle 7 Linux unit-tests:
+# Configureer, compileer (onder strikte -Werror vlaggen) en draai alle 9 Linux unit-tests:
 pixi run test
 
 # Cross-compileer vanuit Linux/WSL een losse standalone Windows 11 executable (./build-win/uhura.exe):
 pixi run build-win
 ```
 
-De Linux-binary staat daarna in `./build/uhura`, en de statische Windows 11 GUI-executable (zonder losse `.dll`'s!) in `./build-win/uhura.exe` (zie [docs/HANDLEIDING_VOOR_ZUS.md](./docs/HANDLEIDING_VOOR_ZUS.md) en [uhura.txt.example](./uhura.txt.example) voor direct gebruik op Windows).
+De Linux-binary staat daarna in `./build/uhura`, en de statische Windows 11 GUI-executable (zonder losse `.dll`'s!) in `./build-win/uhura.exe` (zie [docs/HANDLEIDING_VOOR_ZUS.md](./docs/HANDLEIDING_VOOR_ZUS.md) en [uhura.txt.example](./uhura.txt.example)).
 
 ---
 
-## Gebruik van het Linux Prototype (LAN & WireGuard)
+## Zero-Config Gebruik op het Lokale Netwerk (Linux & Windows 11)
 
-Elke post krijgt een `--id` (`1..16`), een leesbare `--name`, en één of meer `--peer <ID:Naam:IP:Poort>` opties.
+Dankzij **Off-Grid Multi-NIC LAN Discovery (`UDP 4710`)** en **`'UHUR'` v2 Encryptie (`UDP 4711`)** zijn er **geen IP-adressen of handmatige post-ID's** meer nodig:
 
-### Voorbeeld met 3 posten
-
-**Post 1 — Brug (`10.8.0.1`):**
-```bash
-./build/uhura --id 1 --name Brug --port 4711 \
-  --peer 2:Machinekamer:10.8.0.2:4711 \
-  --peer 3:Kantine:10.8.0.3:4711
-```
-
-**Post 2 — Machinekamer (`10.8.0.2`, bijv. Raspberry Pi met USB-speakerphone):**
-```bash
-./build/uhura --id 2 --name Machinekamer --port 4711 \
-  --capture-dev plughw:1,0 --playback-dev plughw:1,0 \
-  --peer 1:Brug:10.8.0.1:4711 \
-  --peer 3:Kantine:10.8.0.3:4711
-```
-
-**Post 3 — Kantine (`10.8.0.3`, bijv. Jetson of tweede PC):**
-```bash
-./build/uhura --id 3 --name Kantine --port 4711 \
-  --peer 1:Brug:10.8.0.1:4711 \
-  --peer 2:Machinekamer:10.8.0.2:4711
-```
+1. **Op Windows 11:** Dubbelklik op `uhura.exe` (zelfs zonder `uhura.txt` start hij direct in `kring = thuis`, maakt eenmalig `uhura_node.key` aan en toont jouw permanente **`Mijn Code: XXXX-XXXX-XXXX-XXXX`** met een **`[Kopieer Code]`** knop).
+2. **Op Linux (`x86_64` of Raspberry Pi / Jetson):**
+   ```bash
+   ./build/uhura --name "Linux-Zolder"
+   ```
+   *(Meerdere kringen? Voeg `--kring <naam>` toe; testen zonder geluidskaart kan met `--no-audio`.)*
 
 > **Tip voor Ubuntu 24.04 Desktop met PipeWire:**  
 > Omdat Pixi een geïsoleerde `alsa-lib` gebruikt, kun je op een desktop met PipeWire óf een direct hardware-device kiezen (`--capture-dev plughw:0,0`), óf Ubuntu's PipeWire-pluginpad meegeven:  
-> `ALSA_PLUGIN_DIR=/usr/lib/$(uname -m)-linux-gnu/alsa-lib ./build/uhura ...`  
-> Testen zonder geluidskaart of microfoon kan altijd met `--no-audio` (zendt een 440 Hz testtoon tijdens PTT).
+> `ALSA_PLUGIN_DIR=/usr/lib/$(uname -m)-linux-gnu/alsa-lib ./build/uhura --name "Linux-Zolder"`
 
-### Praktijkscenario Testen: "Roep & 30s Luisteren" tussen 2 PC's
+### Praktijkscenario Testen: "Roep & 30s Luisteren" met Cryptografische `NodeCode`
 
-Met dit scenario test je direct het volledige val-check scenario (noodvolume-override, replay-veilige `ChallengeNonce`, 30s gevoelig terugluisteren op afstand en weigering van onbevoegden):
-
-**1. Op PC A ("Huis Moeder", bijv. IP `192.168.1.50`):**
-Zet het volume bewust laag (`--volume 10` avondstand) en geef **uitsluitend** post `#1` (`Edwin`) en `#4` (`Zus`) luistertoestemming met `--allow-listen 1,4` (post `#5` `Buurman` krijgt die vlag *niet*):
-```bash
-./build/uhura --id 2 --name Ma-Woonkamer --port 4711 --volume 10 \
-  --peer 1:Edwin:192.168.1.10:4711 \
-  --peer 4:Zus:192.168.1.40:4711 \
-  --peer 5:Buurman:192.168.1.99:4711 \
-  --allow-listen 1,4
-```
-
-**2. Op PC B ("Huis Edwin", bijv. IP `192.168.1.10`):**
-```bash
-./build/uhura --id 1 --name Edwin --port 4711 \
-  --peer 2:Ma-Woonkamer:192.168.1.50:4711
-```
-
-**3. Wat je stap voor stap kunt beproeven:**
-- **Gewone oproep (`Spatie` op PC B):** Je stem speelt op PC A netjes zacht af op `10%` kamer-volume. Zodra je loslaat blijft de microfoon op PC A dicht (`LUISTEREN`).
-- **Welzijnsoproep (`w` op PC B):**
-  1. Druk op `w` en roep *"Ma, is alles goed? Klop even op de deur!"* — op PC A springt de weergave direct naar **`Vol:100%(NOOD!)`**.
-  2. Druk nogmaals op `w` (of `Enter`) om los te laten. Binnen enkele milliseconden rondt de eenmalige 64-bit `ChallengeNonce`-handshake af, klinkt op PC A de korte aankondigingstoon en verschijnt **`>>> MIC OPEN 30s->#1 [ROOD] <<<`**.
-  3. Loop 5 tot 6 meter weg van PC A en roep zachtjes of klop op een deur: dankzij `OPUS_AUTO` en de `+24 dB` *Far-Field AGC* hoor je dit op PC B helder binnenkomen en licht **`2:Ma-Woonkamer[L]*(GELUID!)`** op.
-  4. Na exact **30 seconden** (of direct bij indrukken van `x` op PC A of PC B) sluit de microfoon met een sluittoon en keert het volume op PC A terug naar `10%`.
+1. Klik in `uhura.exe` op **`[Kopieer Code]`** (of lees `Mijn NodeCode` af bij het opstarten op Linux, bijv. `A7F3-91C0-4B2E-1108`).
+2. **Start het kastje van Moeder** met laag avondvolume (`10%`) en geef alléén de `NodeCode` van vertrouwde kinderen luistertoestemming:
+   ```bash
+   ./build/uhura --name "Ma-Woonkamer" --volume 10 --allow-listen A7F3-91C0-4B2E-1108
+   ```
+   *(Of zet op Windows `allow_listen = A7F3-91C0-4B2E-1108` in `uhura.txt`.)*
+3. Binnen `< 1 seconde` vinden beide posten elkaar automatisch op het Wi-Fi/LAN en wordt elk spraakpakket eind-tot-eind versleuteld (`XChaCha20-Poly1305` + `BLAKE2b` header-maskering, zonder herkenbare `'UHUR'` header op Wireshark).
+4. Druk bij de mantelzorger op **`WELZIJNS-OPROEP`** (of `w` op Linux): het volume bij Moeder springt naar **`100% (NOOD!)`**, en na loslaten opent via de eenmalige `ChallengeNonce` gedurende maximaal **30 seconden** het `+24 dB` *Far-Field* luistervenster.
 
 ### Interactieve Toetsen in de Terminal
 | Toets | Actie |
@@ -168,11 +134,12 @@ Zet het volume bewust laag (`--volume 10` avondstand) en geef **uitsluitend** po
 │   ├── core/                        # 100% OS-vrije headers, Strong Types, _Owned & _Loaned
 │   └── platform/                    # Smalle Linux & Win32 HAL-interfaces
 ├── src/
-│   ├── core/                        # Pure protocol-, DSP-, Opus-, jitterbuffer- & mixer-logica
+│   ├── core/                        # Pure protocol-, crypto-, DSP-, Opus- & mixer-logica
+│   │   └── crypto/                  # Monocypher 4.0.2 (X25519, XChaCha20-Poly1305, BLAKE2b)
 │   └── platform/
-│       ├── linux/                   # Linux UDP unicast, ALSA real-time thread & terminal-UI
-│       └── win32/                   # Windows 11 Winsock2, 10ms audio & Win32 GUI-kastje
-└── tests/                           # 7 deterministische unit-testsuites (Linux én Windows)
+│       ├── linux/                   # Linux Multi-NIC LAN Discovery, UDP, ALSA & terminal-UI
+│       └── win32/                   # Windows 11 Multi-NIC LAN Discovery, Winsock2, WinMM & GUI
+└── tests/                           # 9 deterministische unit-testsuites (Linux én Windows)
 ```
 
 ---
@@ -181,10 +148,10 @@ Zet het volume bewust laag (`--volume 10` avondstand) en geef **uitsluitend** po
 
 Zie [docs/REQUIREMENTS_AND_ROADMAP.md](./docs/REQUIREMENTS_AND_ROADMAP.md) voor de volledige onderbouwing per fase:
 
-- [x] **Fase 1 — Pure C23 Kern, "Roep & 30s Luisteren" & Linux Intercom:** Zero-`malloc` Opus 48 kHz / 10 ms, `'UHUR'` protocol met `ChallengeNonce`, meervoudige mantelzorger-toestemming (`allow_listen = 1, 4`), Far-Field AGC + noodvolume-override, Linux ALSA/UDP app en 7 unit-testsuites.
-- [x] **Fase 2a — Native Windows 11 Client (`uhura.exe`):** Losse standalone Windows GUI-executable (~800 KB incl. `libopus`, `0` externe DLL's) met vasthoud-knoppen, LED-status, `uhura.txt` configuratie en familie-handleiding ([docs/DESIGN_WINDOWS_CLIENT.md](./docs/DESIGN_WINDOWS_CLIENT.md)).
-- [ ] **Fase 2b — ESP32 Hardware Bring-up:** `platform/esp32/` (8 MB PSRAM, I2S mic/DAC, `MCP23017` knoppen & LEDs).
-- [ ] **Fase 3 — 3-Slots Wi-Fi & Veilig Captive Portal (ESP32):** Eenvoudig eenmalig Wi-Fi instellen via telefoon en automatisch kiezen uit 3 onthouden netwerken.
-- [ ] **Fase 4 — `'UHUR'` v2 Zero-Magic Crypto, `NodeId` & DoS-Trechter:** Per-datagram encryptie & QUIC-stijl header-maskering via *Monocypher* (~84 bytes/pakket, 100% packet-loss bestendig, onherkenbaar voor DPI-firewalls en 0 grote libraries — zie [docs/DESIGN_SECURITY_AND_DISCOVERY.md](./docs/DESIGN_SECURITY_AND_DISCOVERY.md)).
-- [ ] **Fase 5 — Dual-VPS Switchboard (Amsterdam), "Kringen" & Eduroam-Fallback:** Kring-autoconfiguratie (`kring = ...`), automatische UDP Hole Punching én poort-443 TCP/TLS fallback op twee redundante eigen VPS'en.
+- [x] **Fase 1 — Pure C23 Kern, "Roep & 30s Luisteren" & Linux Intercom:** Zero-`malloc` Opus 48 kHz / 10 ms, `'UHUR'` protocol met `ChallengeNonce`, Far-Field AGC + noodvolume-override en Linux ALSA/UDP app.
+- [x] **Fase 2a — Native Windows 11 Client (`uhura.exe`):** Losse standalone Windows GUI-executable (`~911 KB` incl. `libopus` + *Monocypher*, `0` externe DLL's, on-demand microfoonopening) met `[Kopieer Code]` knop en familie-handleiding ([docs/DESIGN_WINDOWS_CLIENT.md](./docs/DESIGN_WINDOWS_CLIENT.md)).
+- [x] **Fase 4 — `'UHUR'` v2 Zero-Magic Crypto, `NodeId`, Off-Grid LAN Discovery & DoS-Trechter:** Per-datagram `XChaCha20-Poly1305` + QUIC-stijl `BLAKE2b` header-maskering (~84B pakketten, 100% packet-loss bestendig), 64-bit anti-replay met NTP-loze `BootSessionSalt` en Multi-NIC `108B` `LAN_BEACON` op UDP `4710` (`9/9` unit-tests groen op Linux & Windows 11 — zie [docs/DESIGN_SECURITY_AND_DISCOVERY.md](./docs/DESIGN_SECURITY_AND_DISCOVERY.md)).
+- [ ] **Fase 2b — ESP32 Hardware Bring-up *(Nu aan de beurt!)*:** `platform/esp32/` (8 MB PSRAM, I2S mic/DAC, `MCP23017` knoppen & LEDs) zodat alle 3 de targets samen op het LAN praten.
+- [ ] **Fase 3 — 3-Slots Wi-Fi & Veilig Captive Portal (ESP32):** Eenvoudig eenmalig Wi-Fi + Kring instellen via telefoon en automatisch kiezen uit 3 onthouden netwerken.
+- [ ] **Fase 5 — Dual-VPS Switchboard (Amsterdam), WAN Hole-Punching & Eduroam-Fallback:** Automatische UDP Hole Punching over internet én poort-443 TCP/TLS fallback op twee redundante eigen VPS'en in Amsterdam.
 - [ ] **Fase 6 — Acoustic Echo Cancellation (AEC):** Handsfree full-duplex optie achter de reeds voorbereide 10 ms DSP-poort.

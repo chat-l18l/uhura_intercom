@@ -1,7 +1,9 @@
 #ifndef UHURA_PLATFORM_LINUX_HAL_H
 #define UHURA_PLATFORM_LINUX_HAL_H
 
+#include "core/crypto_identity.h"
 #include "core/intercom_core.h"
+#include "core/lan_beacon.h"
 #include "core/spsc_pcm_ring.h"
 #include "core/types.h"
 
@@ -16,8 +18,10 @@
  * Zero globals, zero heap allocation, strict _Owned / _Loaned contracts.
  * ========================================================================= */
 enum {
-    UHURA_DEVICE_NAME_MAX = 64U,
-    UHURA_IP_STRING_MAX   = 64U
+    UHURA_DEVICE_NAME_MAX  = 64U,
+    UHURA_IP_STRING_MAX    = 64U,
+    UHURA_PATH_MAX_BYTES   = 256U,
+    UHURA_MAX_NET_IFACES   = 8U
 };
 
 typedef struct {
@@ -35,11 +39,25 @@ typedef enum {
     HAL_ERR_AUDIO_OPEN,
     HAL_ERR_AUDIO_PARAMS,
     HAL_ERR_AUDIO_THREAD,
-    HAL_ERR_TTY_SETUP
+    HAL_ERR_TTY_SETUP,
+    HAL_ERR_RNG_FAILED,
+    HAL_ERR_KEYFILE_IO
 } HalError;
 
 /* -------------------------------------------------------------------------
- * 1. Non-blocking UDP Unicast Socket + Static Peer Endpoint Table
+ * 0. OS CSPRNG (getrandom) & Persistent 32-Byte Node Keypair Storage
+ * ------------------------------------------------------------------------- */
+NODISCARD HalError LinuxCryptoHal_fill_entropy32(EntropySeed32 *out_seed);
+NODISCARD HalError LinuxCryptoHal_random_nonce24(RandomNonce24 *out_nonce);
+NODISCARD HalError LinuxCryptoHal_random_boot_salt(BootSessionSalt *out_salt);
+
+NODISCARD HalError LinuxCryptoHal_load_or_create_identity(
+    const char *keyfile_path,
+    NodeKeypair_Owned *out_keypair
+);
+
+/* -------------------------------------------------------------------------
+ * 1. Non-blocking UDP Unicast Audio Socket + Dynamic Peer Endpoint Table
  * ------------------------------------------------------------------------- */
 typedef struct {
     struct sockaddr_storage addr;
@@ -55,7 +73,7 @@ typedef struct {
 } UdpTransport_Owned;
 
 typedef struct {
-    const char *bind_ip; /* NULL or "0.0.0.0" or "::" or WireGuard IP */
+    const char *bind_ip; /* NULL or "0.0.0.0" or "::" */
     UdpPort     bind_port;
 } UdpBindParams;
 
@@ -64,6 +82,12 @@ typedef struct {
     const char *ip_str;
     UdpPort     port;
 } UdpPeerEndpointParams;
+
+typedef struct {
+    StationId          station;
+    struct in_addr     ipv4_addr;
+    UdpPort            port;
+} UdpPeerIpv4Params;
 
 typedef struct {
     TargetPeerMask   recipients;
@@ -79,22 +103,71 @@ NODISCARD HalError UdpTransport_set_peer_endpoint(
     UdpPeerEndpointParams params
 );
 
+NODISCARD HalError UdpTransport_set_peer_ipv4(
+    UdpTransport_Owned *ctx,
+    UdpPeerIpv4Params params
+);
+
 NODISCARD HalError UdpTransport_send_fanout(
     const UdpTransport_Owned *ctx,
     UdpFanoutSendParams params
 );
 
-/* Reads one pending UDP datagram into *out_dgram; returns HAL_ERR_WOULD_BLOCK if empty */
+/* Reads one pending UDP datagram + optional O(1) sender slot hint matched by endpoint */
 NODISCARD HalError UdpTransport_recv_next(
     const UdpTransport_Owned *ctx,
-    WireDatagram_Owned *out_dgram
+    WireDatagram_Owned *out_dgram,
+    StationId *out_hinted_sender
+);
+
+/* -------------------------------------------------------------------------
+ * 1b. Zero-Malloc Multi-NIC Off-Grid LAN Discovery Socket (UDP Port 4710)
+ * ------------------------------------------------------------------------- */
+typedef struct {
+    struct in_addr iface_addr;
+    struct in_addr bcast_addr;
+} LinuxIpv4Iface;
+
+typedef struct {
+    FileDesc       sock;
+    LinuxIpv4Iface ifaces[UHURA_MAX_NET_IFACES];
+    uint8_t        iface_count;
+    bool           is_open;
+} LanDiscovery_Owned;
+
+typedef struct {
+    const KringKeyring_Owned *keyring;
+    NodeId                    local_node_id;
+    NodePublicKey             local_pubkey;
+    BootSessionSalt           local_boot_salt;
+    UdpPort                   local_audio_port;
+    const char               *station_name;
+} LanDiscoveryBeaconParams;
+
+NODISCARD HalError LanDiscovery_open(LanDiscovery_Owned *ctx);
+void LanDiscovery_close(LanDiscovery_Owned *ctx);
+NODISCARD FileDesc LanDiscovery_poll_fd(const LanDiscovery_Owned *ctx);
+
+/* Refreshes active IPv4 NICs and sends Subnet-Broadcast + Multicast beacons for all Kringen */
+void LanDiscovery_broadcast_beacons(
+    LanDiscovery_Owned *ctx,
+    LanDiscoveryBeaconParams params
+);
+
+/* Processes incoming LAN beacons, upserts peers into IntercomCore + UdpTransport, and sends Unicast-Echo */
+void LanDiscovery_poll_rx(
+    LanDiscovery_Owned * restrict ctx,
+    LanDiscoveryBeaconParams local_info,
+    IntercomCore_Owned * restrict core,
+    UdpTransport_Owned * restrict audio_udp,
+    MonotonicTimeUs now
 );
 
 /* -------------------------------------------------------------------------
  * 2. Real-Time ALSA Audio I/O Thread (Bridged via Lock-Free SPSC Rings)
  * ------------------------------------------------------------------------- */
 typedef enum {
-    AUDIO_MODE_ALSA     = 0,
+    AUDIO_MODE_ALSA        = 0,
     AUDIO_MODE_SYNTH_NO_HW = 1 /* Headless test mode without sound card */
 } AudioBackendMode;
 
@@ -156,6 +229,8 @@ typedef struct {
 typedef struct {
     const IntercomCore_Owned *core;
     const char               *local_name;
+    const char               *local_node_code;
+    const char               *primary_kring;
     MonotonicTimeUs           now;
 } CliStatusRenderParams;
 

@@ -108,12 +108,19 @@ Elke fase heeft een heldere afbakening, een eigen kort detail-ontwerp vooraf, en
 - **Opgeleverd:** Platform-vrije `src/core/` (Opus 48 kHz 10 ms, `'UHUR'` protocol met `ChallengeNonce`, lokale meervoudige mantelzorger-autorisatie `allow_listen = 1, 4` met 1-op-1 retour-exclusiviteit, Far-Field AGC + 150 Hz High-Pass + Nood-Volume Override, jitterbuffer met FEC/PLC, PTT + 30s `DuplexGate`), Linux ALSA/UDP app en 7 CTest unit-testsuites. Bouwtijd: ~2 seconden.
 
 ### Fase 2a — Native Windows 11 Client (`uhura.exe`) *(Voltooid ✅)*
-- **Opgeleverd:** Losse standalone Windows 11 GUI-executable (`build-win/uhura.exe`, ~800 KB incl. statische `libopus`, `0` externe DLL's, gecross-compiled vanuit Linux/WSL via `pixi run build-win`), met dubbelgebufferd Win32 knoppen- en LED-paneel, low-latency 10 ms audio, `uhura.txt` dubbelklik-configuratie en gebruikershandleiding voor familieleden ([HANDLEIDING_VOOR_ZUS.md](./HANDLEIDING_VOOR_ZUS.md)). Alle 7 `.exe` unit-testsuites draaien en slagen native op Windows 11.
+- **Opgeleverd:** Losse standalone Windows 11 GUI-executable (`build-win/uhura.exe`, ~911 KB incl. statische `libopus` + *Monocypher*, `0` externe DLL's, on-demand microfoonopening tegen AV false-positives, gecross-compiled via `pixi run build-win`), met dubbelgebufferd Win32 knoppen- en LED-paneel, `[Kopieer Code]` knop en gebruikershandleiding ([HANDLEIDING_VOOR_ZUS.md](./HANDLEIDING_VOOR_ZUS.md)). Alle 9 `.exe` unit-testsuites draaien en slagen native op Windows 11.
 
-### Fase 2b — ESP32 Hardware Bring-up (I2S, PSRAM & `MCP23017`) *(Eerstvolgende hardware-stap)*
+### Fase 4 — `'UHUR'` v2: `NodeId`, Zero-Magic Crypto, DoS-Trechter & Off-Grid LAN Discovery *(Voltooid ✅ op Core, Linux & Win11)*
+- **Opgeleverd:**
+  - *Monocypher 4.0.2* (`src/core/crypto/monocypher.c/.h`, `0` `malloc`): `X25519` sessiesleutels, per-datagram `XChaCha20-Poly1305` (`44..300 B`, ~84 B spraak), QUIC-stijl `BLAKE2b` header-maskering (geen `'UHUR'` magic op Wireshark) en een 64-bit `ReplayWindow_Owned` met NTP-vrije `BootSessionSalt` reset na stroomuitval.
+  - Dynamische `NodeId -> Slot (1..16)` koppeling + cryptografische `allow_listen` op `"XXXX-XXXX-XXXX-XXXX"` `NodeCode` (werkt ongeacht ontdekkingsvolgorde op verschillende kastjes).
+  - Multi-NIC `108 B` `LAN_BEACON` discovery op UDP poort `4710` (`SIOCGIFCONF` op Linux, `GetIpAddrTable` op Windows 11, directe Unicast-Echo reply `< 100 ms`) + persistente `uhura_node.key` opslag via `getrandom()` / `BCryptGenRandom()`.
+  - Volledig bewezen in `test_crypto_beacon` en `test_wire_crypto` (`9/9` suites groen in `0,04 s`).
+
+### Fase 2b — ESP32 Hardware Bring-up (I2S, PSRAM & `MCP23017`) *(Nu aan de beurt!)*
 - **Onderdelen:**
-  - Multi-target build-opzet zodat `src/core/` zonder kopieerwerk zowel in CMake/Pixi als in ESP-IDF (`idf.py`) compileert.
-  - `src/platform/esp32/`: `IntercomCore_Owned` in de 4 MB gemapte PSRAM, `SpscPcmRing_Owned` + DMA in interne SRAM, `audio_i2s.c`, `control_mcp23017.c` en `net_lwip_udp.c`.
+  - Multi-target build-opzet zodat `src/core/` (inclusief `'UHUR'` v2 crypto en `lan_beacon.c`!) zonder kopieerwerk direct in ESP-IDF (`idf.py`) compileert.
+  - `src/platform/esp32/`: `IntercomCore_Owned` in de 4 MB gemapte PSRAM, `SpscPcmRing_Owned` + DMA in interne SRAM, `audio_i2s.c`, `control_mcp23017.c`, NVS-opslag voor `NodeKeypair_Owned` en `net_lwip_udp.c` (inclusief `LAN_BEACON` op poort `4710` zodat ESP32, Linux en Windows 11 direct met zijn drieën op het LAN praten!).
 
 ### Fase 3 — 3-Slots Wi-Fi & Veilig Captive Portal op ESP32
 - **Doel:** Het ESP32-kastje kan zonder hercompileren van jouw werkbank naar het huis van je moeder verhuizen.
@@ -122,15 +129,7 @@ Elke fase heeft een heldere afbakening, een eigen kort detail-ontwerp vooraf, en
   - Setup-modus te activeren via knopcombinatie op de `MCP23017`, met duidelijke LED-indicatie ("Instelmodus actief").
 - **Oplevertest Fase 3:** Verbinden via telefoon met het Captive Portal, Wi-Fi + hotspot instellen, en verifiëren dat het kastje na stroomonderbreking binnen ~2 seconden weer online is.
 
-### Fase 4 — `'UHUR'` v2: `NodeId`, Zero-Magic Crypto, DoS-Trechter & Roaming
-- **Doel:** Identiteit loskoppelen van IP-adressen en alle spraak onzichtbaar en onvervalsbaar beveiligen zonder externe crypto-libraries (zie [DESIGN_SECURITY_AND_DISCOVERY.md](./DESIGN_SECURITY_AND_DISCOVERY.md)).
-- **Onderdelen:**
-  - Inbouwen van *Monocypher* (`monocypher.c/.h` in `src/core/`, `0` `malloc`, ~15 KB): `X25519` + per-datagram `ChaCha20-Poly1305` + QUIC-stijl `BLAKE2b` header-maskering (~84 bytes/pakket, 100% packet-loss bestendig en zonder herkenbare `'UHUR'` signature op de draad).
-  - Lokale knop-naar-`NodeId` tabel, 64-bit anti-replay schuifvenster en persistente peer-cache in NVS (ESP32) en bestand (Linux/Windows).
-  - Uitgebreide unit-tests voor zwaar pakketverlies, reordering, DoS-floods met valse pakketten en naadloze IP-roaming tijdens een gesprek.
-- **Oplevertest Fase 4:** Wireshark ziet enkel onherkenbare 84-byte ruispakketjes, 30% gesimuleerd pakketverlies geeft géén crypto-desync, en ongeauthenticeerde pakketten raken nooit `libopus`.
-
-### Fase 5 — Dual-VPS Switchboard (Amsterdam), "Kringen", Hole-Punching & Eduroam TCP-443 Relay
+### Fase 5 — Dual-VPS Switchboard (Amsterdam), WAN Hole-Punching & Eduroam TCP-443 Relay
 - **Doel:** Stekker-erin autoconfiguratie met alléén een `kring = ...` code tussen huishoudens (*Ma / Zus / Schoonmoeder*) én gegarandeerde verbinding vanuit het **Eduroam**-lab, volledig in eigen beheer op twee Amsterdamse Linux-VPS'en (primair + automatische failover).
 - **Onderdelen:**
   1. **Lichtgewicht Switchboard Daemon + Webbeheer:** Kringen beheren, publiek `WAN IP:poort` ontdekken op dezelfde UDP-socket en peer-lijsten per kastje verstrekken.

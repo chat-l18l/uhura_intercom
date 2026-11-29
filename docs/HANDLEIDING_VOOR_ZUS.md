@@ -7,8 +7,8 @@ Hoi! Met dit kleine programmaatje kun je vanaf je Windows-pc of laptop direct pr
 ## 1. Opstarten (geen installatie nodig)
 
 Je hoeft niets te installeren:
-1. Zet het mapje met **`uhura.exe`** en **`uhura.txt`** op een handige plek (bijvoorbeeld op je Bureaublad).
-2. Dubbelklik op **`uhura.exe`**.
+1. Zet **`uhura.exe`** (en eventueel **`uhura.txt`** als je jouw schermnaam wilt instellen) op een handige plek, bijvoorbeeld op je Bureaublad.
+2. Dubbelklik op **`uhura.exe`**. Op hetzelfde Wi-Fi / thuisnetwerk vindt het programma automatisch alle andere UHURA-kastjes in dezelfde kring (zonder IP-adressen in te vullen!).
    - *Tip bij de allereerste keer:* Omdat we dit programmaatje zelf gebouwd hebben (en niet uit de Microsoft Store komt), kan Windows een blauw schermpje tonen (*"Windows heeft uw pc beschermd"*). Klik daar eenmalig op **Meer informatie** en daarna op **Toch uitvoeren**.
 3. Het intercom-venstertje verschijnt direct op je scherm. *(Vraagt Windows Firewall of `uhura.exe` met het netwerk mag praten? Klik dan op **Toestaan**).*
 
@@ -50,6 +50,4 @@ Reageert mam niet op de telefoon en maak je je zorgen of ze misschien gevallen i
 
 ## 5. Volume aanpassen
 
-Met **`Vol -`** en **`Vol +`** onderin het venster zet je het geluid van jouw eigen pc-luidspreker zachter of harder.
-
-*(Let op: dit is de eerste testversie — uiterlijk en koppeling maken we binnenkort nog makkelijker zodat adreslijstjes automatisch worden bijgewerkt!)*
+Met **`Vol -`** en **`Vol +`** onderin het venster zet je het geluid van jouw eigen pc-luidspreker zachter of harder. Bovenin zie je ook **`Mijn Code`** met de knop **`Kopieer Code`** — alleen wie met zijn of haar unieke code op het kastje van mam is toegevoegd, mag het 30-seconden welzijns-luistervenster openen.

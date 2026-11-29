@@ -2,10 +2,12 @@
 #define UHURA_CORE_INTERCOM_CORE_H
 
 #include "core/audio_dsp.h"
+#include "core/crypto_identity.h"
 #include "core/duplex_gate.h"
 #include "core/jitter_buffer.h"
 #include "core/opus_codec.h"
 #include "core/types.h"
+#include "core/wire_crypto.h"
 #include "core/wire_proto.h"
 
 /* =========================================================================
@@ -13,19 +15,21 @@
  *
  * Includes:
  * - Multi-station PTT fan-out + 4-stream RX mixing
+ * - 'UHUR' v2 Zero-Magic per-peer AEAD + BLAKE2b Header Protection + ReplayWindow
+ * - Dynamic NodeId -> StationId (1..16) discovery & NTP-free BootSessionSalt reset
  * - Authorized "Roep & Luister" Care Call with:
- *     * Local per-peer permission matrix (default LISTEN_PERM_DENIED)
- *     * Anti-replay 64-bit ChallengeNonce handshake
+ *     * Local per-peer / per-NodeId permission matrix (default LISTEN_PERM_DENIED)
+ *     * Anti-replay 64-bit ChallengeNonce handshake bound to cryptographic NodeId
  *     * Emergency 100% Volume Override during incoming Care Call
- *     * Bounded <= 30s Far-Field (+24 dB, OPUS_SIGNAL_AUTO) return window
+ *     * Bounded <= 30s Far-Field (+24 dB, OPUS_AUTO) return window
  *     * Per-room audible sound detection for multi-box homes
  * ========================================================================= */
 enum {
-    UHURA_TX_OUTBOX_CAPACITY       = 16U,
-    UHURA_HEARTBEAT_INTERVAL_US    = 5000000ULL,  /* 5 seconds */
-    UHURA_PEER_ONLINE_TIMEOUT_US   = 16000000ULL, /* 16 seconds */
-    UHURA_CHALLENGE_TIMEOUT_US     = 2000000ULL,  /* 2 seconds max RTT for challenge */
-    UHURA_CARE_OVERRIDE_HOLD_US    = 3000000ULL   /* Hold 100% volume until jitter drains */
+    UHURA_TX_OUTBOX_CAPACITY       = 64U,          /* Fits encrypted All-Call bursts */
+    UHURA_HEARTBEAT_INTERVAL_US    = 5000000ULL,   /* 5 seconds */
+    UHURA_PEER_ONLINE_TIMEOUT_US   = 16000000ULL,  /* 16 seconds */
+    UHURA_CHALLENGE_TIMEOUT_US     = 2000000ULL,   /* 2 seconds max RTT for challenge */
+    UHURA_CARE_OVERRIDE_HOLD_US    = 3000000ULL    /* Hold 100% volume until jitter drains */
 };
 
 typedef enum {
@@ -34,7 +38,9 @@ typedef enum {
     CORE_ERR_UNKNOWN_PEER,
     CORE_ERR_CODEC_INIT,
     CORE_ERR_DUPLICATE_PEER,
-    CORE_ERR_OUTBOX_EMPTY
+    CORE_ERR_OUTBOX_EMPTY,
+    CORE_ERR_PEERS_FULL,
+    CORE_ERR_CRYPTO_FAILED
 } CoreError;
 
 typedef enum {
@@ -62,12 +68,21 @@ typedef struct {
 
 typedef struct {
     StationId            station;
+    NodeId               node_id;
+    BootSessionSalt      boot_salt;
+    PacketCounter        tx_counter;
     char                 name[UHURA_STATION_NAME_MAX];
     MonotonicTimeUs      last_seen;
     PeerListenPermission listen_perm;
     bool                 is_configured;
     bool                 ever_seen;
+    bool                 has_crypto;
 } PeerInfo;
+
+typedef struct {
+    SharedSessionKey_Owned session;
+    ReplayWindow_Owned     replay_win;
+} PeerCryptoSlot_Owned;
 
 typedef struct {
     StationId          sender;
@@ -107,6 +122,19 @@ typedef struct {
 } PeerPermissionParams;
 
 typedef struct {
+    NodeId               peer_node_id;
+    PeerListenPermission permission;
+} NodeListenPermissionParams;
+
+typedef struct {
+    NodeId          peer_node_id;
+    NodePublicKey   peer_pubkey;
+    BootSessionSalt peer_boot_salt;
+    const char     *station_name;
+    MonotonicTimeUs now;
+} DiscoveredPeerParams;
+
+typedef struct {
     PttButtonState button;
     CallKind       call_kind;
 } PttCommandParams;
@@ -119,10 +147,16 @@ typedef struct {
 typedef struct {
     ByteSlice_Loaned raw_datagram;
     MonotonicTimeUs  now;
+    StationId        hinted_sender; /* Optional O(1) endpoint slot hint (0 = unknown/roam) */
 } IntercomRxDatagramParams;
 
 typedef struct {
     StationId              local_station;
+    bool                   crypto_enabled;
+    NodeKeypair_Owned      local_keypair;
+    BootSessionSalt        local_boot_salt;
+    NodeId                 allowed_listen_nodes[UHURA_MAX_PEERS];
+    uint8_t                allowed_listen_count;
     TargetPeerMask         configured_peers;
     TargetPeerMask         selected_targets;
     TalkSessionId          tx_session;
@@ -139,6 +173,7 @@ typedef struct {
     MonotonicTimeUs        care_volume_override_until;
     MonotonicTimeUs        last_heartbeat_tx;
     PeerInfo               peers[UHURA_MAX_PEERS];
+    PeerCryptoSlot_Owned   peer_crypto[UHURA_MAX_PEERS];
     AudioDsp_Owned         audio_dsp;
     DuplexGate_Owned       duplex_gate;
     OpusEncoder_Owned      encoder;
@@ -154,12 +189,44 @@ NODISCARD CoreError IntercomCore_init(
     IntercomConfigParams params
 );
 
+/* Securely wipes secret keys inside IntercomCore_Owned on shutdown (Rule 2) */
+void IntercomCore_wipe(IntercomCore_Owned *ctx);
+
+/* Enables 'UHUR' v2 Zero-Magic AEAD mode (moves & wipes local_keypair, drops v1 cleartext) */
+NODISCARD CoreError IntercomCore_enable_crypto(
+    IntercomCore_Owned * restrict ctx,
+    NodeKeypair_Owned * restrict local_keypair,
+    BootSessionSalt boot_salt
+);
+
+NODISCARD NodeId IntercomCore_local_node_id(const IntercomCore_Owned *ctx);
+
+/* Pre-authorizes or revokes 30s Care-Listen permission by permanent cryptographic NodeId */
+NODISCARD CoreError IntercomCore_set_node_listen_permission(
+    IntercomCore_Owned *ctx,
+    NodeListenPermissionParams params
+);
+
+/* Dynamically binds or updates a discovered peer (from LAN_BEACON or Switchboard) into slots 1..16 */
+NODISCARD CoreError IntercomCore_upsert_discovered_peer(
+    IntercomCore_Owned *ctx,
+    DiscoveredPeerParams params,
+    StationId *out_slot
+);
+
+NODISCARD CoreError IntercomCore_find_peer_by_node_id(
+    const IntercomCore_Owned *ctx,
+    NodeId peer_node_id,
+    StationId *out_slot
+);
+
+/* Static v1 peer registration (used in non-crypto unit tests) */
 NODISCARD CoreError IntercomCore_register_peer(
     IntercomCore_Owned *ctx,
     PeerRegisterParams params
 );
 
-/* Grants or revokes local permission for a specific peer to open the 30s Care-Listen window */
+/* Grants or revokes local permission for a specific peer slot to open the 30s Care-Listen window */
 NODISCARD CoreError IntercomCore_set_peer_listen_permission(
     IntercomCore_Owned *ctx,
     PeerPermissionParams params
@@ -222,10 +289,9 @@ NODISCARD bool IntercomCore_is_peer_online(
     MonotonicTimeUs now
 );
 
-/* Bitmask of stations with an active RX stream */
 NODISCARD TargetPeerMask IntercomCore_active_talkers(const IntercomCore_Owned *ctx);
 
-/* Bitmask of stations currently producing audible sound/knocks above room silence */
+/* Bitmask of currently active talkers whose decoded audio exceeds audible threshold */
 NODISCARD TargetPeerMask IntercomCore_audible_talkers(const IntercomCore_Owned *ctx);
 
 #endif /* UHURA_CORE_INTERCOM_CORE_H */

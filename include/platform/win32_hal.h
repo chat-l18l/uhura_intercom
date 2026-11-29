@@ -1,7 +1,9 @@
 #ifndef UHURA_PLATFORM_WIN32_HAL_H
 #define UHURA_PLATFORM_WIN32_HAL_H
 
+#include "core/crypto_identity.h"
 #include "core/intercom_core.h"
+#include "core/lan_beacon.h"
 #include "core/spsc_pcm_ring.h"
 #include "core/types.h"
 
@@ -12,12 +14,13 @@
 #include <stdatomic.h>
 
 /* =========================================================================
- * Thin Windows 11 Native HAL (Winsock2 + WinMM/WASAPI + Win32 GDI)
+ * Thin Windows 11 Native HAL (Winsock2 + IPHLPAPI + BCrypt + WinMM + Win32 GDI)
  * Zero external DLLs, zero heap allocations, zero mutable globals.
  * ========================================================================= */
 enum {
-    UHURA_WINMM_BUF_COUNT = 4U, /* 4 x 10 ms = 40 ms low-latency audio ring */
-    UHURA_WIN_IP_STR_MAX  = 64U
+    UHURA_WINMM_BUF_COUNT    = 4U, /* 4 x 10 ms = 40 ms low-latency audio ring */
+    UHURA_WIN_IP_STR_MAX     = 64U,
+    UHURA_WIN_MAX_NET_IFACES = 8U
 };
 
 typedef struct {
@@ -34,11 +37,26 @@ typedef enum {
     WIN_HAL_ERR_WOULD_BLOCK,
     WIN_HAL_ERR_RECV_FAILED,
     WIN_HAL_ERR_AUDIO_OPEN,
-    WIN_HAL_ERR_AUDIO_THREAD
+    WIN_HAL_ERR_AUDIO_THREAD,
+    WIN_HAL_ERR_RNG_FAILED,
+    WIN_HAL_ERR_KEYFILE_IO
 } WinHalError;
 
 /* -------------------------------------------------------------------------
- * 1. Non-Blocking Winsock2 UDP Unicast Transport
+ * 0. Windows 11 CSPRNG (BCryptGenRandom) & Persistent uhura_node.key Storage
+ * ------------------------------------------------------------------------- */
+NODISCARD WinHalError WinCryptoHal_fill_entropy32(EntropySeed32 *out_seed);
+NODISCARD WinHalError WinCryptoHal_random_nonce24(RandomNonce24 *out_nonce);
+NODISCARD WinHalError WinCryptoHal_random_boot_salt(BootSessionSalt *out_salt);
+
+/* If custom_keyfile_path is NULL/empty, uses uhura_node.key next to uhura.exe */
+NODISCARD WinHalError WinCryptoHal_load_or_create_identity(
+    const char *custom_keyfile_path,
+    NodeKeypair_Owned *out_keypair
+);
+
+/* -------------------------------------------------------------------------
+ * 1. Non-Blocking Winsock2 UDP Unicast Audio Transport
  * ------------------------------------------------------------------------- */
 typedef struct {
     struct sockaddr_storage addr;
@@ -67,6 +85,12 @@ typedef struct {
 } WinUdpPeerParams;
 
 typedef struct {
+    StationId      station;
+    struct in_addr ipv4_addr;
+    UdpPort        port;
+} WinUdpPeerIpv4Params;
+
+typedef struct {
     TargetPeerMask   recipients;
     ByteSlice_Loaned datagram;
 } WinUdpFanoutParams;
@@ -83,6 +107,11 @@ NODISCARD WinHalError WinUdpTransport_set_peer_endpoint(
     WinUdpPeerParams params
 );
 
+NODISCARD WinHalError WinUdpTransport_set_peer_ipv4(
+    WinUdpTransport_Owned *ctx,
+    WinUdpPeerIpv4Params params
+);
+
 NODISCARD WinHalError WinUdpTransport_send_fanout(
     const WinUdpTransport_Owned *ctx,
     WinUdpFanoutParams params
@@ -90,7 +119,48 @@ NODISCARD WinHalError WinUdpTransport_send_fanout(
 
 NODISCARD WinHalError WinUdpTransport_recv_next(
     const WinUdpTransport_Owned *ctx,
-    WireDatagram_Owned *out_dgram
+    WireDatagram_Owned *out_dgram,
+    StationId *out_hinted_sender
+);
+
+/* -------------------------------------------------------------------------
+ * 1b. Zero-Malloc Multi-NIC Off-Grid LAN Discovery (UDP Port 4710)
+ * ------------------------------------------------------------------------- */
+typedef struct {
+    struct in_addr iface_addr;
+    struct in_addr bcast_addr;
+} WinIpv4Iface;
+
+typedef struct {
+    WinSocketHandle sock;
+    WinIpv4Iface    ifaces[UHURA_WIN_MAX_NET_IFACES];
+    uint8_t         iface_count;
+    bool            is_open;
+} WinLanDiscovery_Owned;
+
+typedef struct {
+    const KringKeyring_Owned *keyring;
+    NodeId                    local_node_id;
+    NodePublicKey             local_pubkey;
+    BootSessionSalt           local_boot_salt;
+    UdpPort                   local_audio_port;
+    const char               *station_name;
+} WinLanDiscoveryBeaconParams;
+
+NODISCARD WinHalError WinLanDiscovery_open(WinLanDiscovery_Owned *ctx);
+void WinLanDiscovery_close(WinLanDiscovery_Owned *ctx);
+
+void WinLanDiscovery_broadcast_beacons(
+    WinLanDiscovery_Owned *ctx,
+    WinLanDiscoveryBeaconParams params
+);
+
+void WinLanDiscovery_poll_rx(
+    WinLanDiscovery_Owned * restrict ctx,
+    WinLanDiscoveryBeaconParams local_info,
+    IntercomCore_Owned * restrict core,
+    WinUdpTransport_Owned * restrict audio_udp,
+    MonotonicTimeUs now
 );
 
 /* -------------------------------------------------------------------------

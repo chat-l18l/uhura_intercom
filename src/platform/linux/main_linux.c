@@ -1,6 +1,9 @@
+#include "core/crypto_identity.h"
 #include "core/intercom_core.h"
+#include "core/lan_beacon.h"
 #include "platform/linux_hal.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <poll.h>
 #include <signal.h>
@@ -13,22 +16,35 @@
 #include <unistd.h>
 
 /* =========================================================================
- * Main Linux Intercom Node Runner
+ * Main Linux Intercom Node Runner ('UHUR' v2 Zero-Magic + Off-Grid LAN Discovery)
  * Strictly zero global variables (Rule 4): uses signalfd + timerfd + poll()
  * and a single AppRuntime_Owned in main().
  * ========================================================================= */
+enum {
+    KRING_NAME_MAX_LEN = 48U
+};
+
 typedef struct {
     IntercomCore_Owned core;
     UdpTransport_Owned udp;
+    LanDiscovery_Owned discovery;
+    KringKeyring_Owned keyring;
     AudioHal_Owned     audio;
     CliControl_Owned   cli;
     FileDesc           timer_fd;
     FileDesc           signal_fd;
+    NodeId             local_node_id;
+    NodePublicKey      local_pubkey;
+    BootSessionSalt    local_boot_salt;
+    NodeCodeString     local_node_code;
     char               local_name[UHURA_STATION_NAME_MAX];
+    char               primary_kring[KRING_NAME_MAX_LEN];
+    char               keyfile_path[UHURA_PATH_MAX_BYTES];
     char               bind_ip[UHURA_IP_STRING_MAX];
     char               cap_dev[UHURA_DEVICE_NAME_MAX];
     char               play_dev[UHURA_DEVICE_NAME_MAX];
     UdpPort            bind_port;
+    MonotonicTimeUs    last_beacon_tx;
     PttButtonState     ptt_state;
     CallKind           ptt_call_kind;
     uint32_t           synth_phase_q32;
@@ -79,78 +95,87 @@ static bool parse_u16_strict(const char *s, uint16_t *out_val) {
     return true;
 }
 
-/* Parses "--peer ID:Name:IP:Port" (e.g. "2:Ma-Woonkamer:10.8.0.2:4711") */
-static bool parse_and_add_peer(AppRuntime_Owned *app, const char *spec) {
+/* Parses comma/semicolon separated list of NodeCodes ("XXXX-XXXX-XXXX-XXXX") or slot IDs */
+static bool apply_allow_listen_arg(AppRuntime_Owned *app, const char *list_str) {
     assert(app != NULL);
-    if (spec == NULL) {
+    if (list_str == NULL) {
         return false;
     }
 
-    char buf[160];
-    copy_cstr_bounded(buf, sizeof(buf), spec);
+    const char *p = list_str;
+    bool any_ok   = false;
+    for (size_t guard = 0U; (guard < (size_t)UHURA_MAX_PEERS) && (*p != '\0'); ++guard) {
+        while ((*p != '\0') && (isspace((unsigned char)*p) || (*p == ',') || (*p == ';'))) {
+            ++p;
+        }
+        if (*p == '\0') {
+            break;
+        }
 
-    char *c1 = strchr(buf, ':');
-    if (c1 == NULL) {
+        const char *tok_start = p;
+        while ((*p != '\0') && (*p != ',') && (*p != ';')) {
+            ++p;
+        }
+        size_t tok_len = (size_t)(p - tok_start);
+        while ((tok_len > 0U) && isspace((unsigned char)tok_start[tok_len - 1U])) {
+            --tok_len;
+        }
+        if (tok_len == 0U) {
+            continue;
+        }
+
+        /* 1. Try 64-bit cryptographic NodeCode ("XXXX-XXXX-XXXX-XXXX") */
+        NodeId parsed_node = {0};
+        if (CryptoIdentity_parse_node_code(
+                (ByteSlice_Loaned){ .data = (const uint8_t *)tok_start, .len = tok_len },
+                &parsed_node
+            ) == CRYPTO_OK) {
+            if (IntercomCore_set_node_listen_permission(&app->core, (NodeListenPermissionParams){
+                    .peer_node_id = parsed_node,
+                    .permission   = LISTEN_PERM_ALLOWED
+                }) == CORE_OK) {
+                any_ok = true;
+                continue;
+            }
+        }
+
+        /* 2. Fallback: numeric slot ID 1..16 */
+        char num_buf[16];
+        if (tok_len < sizeof(num_buf)) {
+            memcpy(num_buf, tok_start, tok_len);
+            num_buf[tok_len] = '\0';
+            uint16_t slot_u16 = 0U;
+            if (parse_u16_strict(num_buf, &slot_u16) &&
+                (slot_u16 >= 1U) &&
+                (slot_u16 <= (uint16_t)UHURA_MAX_PEERS)) {
+                if (IntercomCore_set_peer_listen_permission(&app->core, (PeerPermissionParams){
+                        .station    = { .id = (uint8_t)slot_u16 },
+                        .permission = LISTEN_PERM_ALLOWED
+                    }) == CORE_OK) {
+                    any_ok = true;
+                    continue;
+                }
+            }
+        }
+
         return false;
     }
-    *c1 = '\0';
 
-    char *name_part = c1 + 1;
-    char *c2 = strchr(name_part, ':');
-    if (c2 == NULL) {
-        return false;
-    }
-    *c2 = '\0';
-
-    char *ip_and_port = c2 + 1;
-    char *c_last = strrchr(ip_and_port, ':');
-    if (c_last == NULL) {
-        return false;
-    }
-    *c_last = '\0';
-    const char *ip_part   = ip_and_port;
-    const char *port_part = c_last + 1;
-
-    uint16_t id_u16   = 0U;
-    uint16_t port_u16 = 0U;
-    if (!parse_u16_strict(buf, &id_u16) || !parse_u16_strict(port_part, &port_u16)) {
-        return false;
-    }
-    if ((id_u16 < 1U) || (id_u16 > (uint16_t)UHURA_MAX_PEERS) || (port_u16 == 0U)) {
-        return false;
-    }
-
-    const StationId st = { .id = (uint8_t)id_u16 };
-    if (IntercomCore_register_peer(&app->core, (PeerRegisterParams){
-            .station = st,
-            .name    = name_part
-        }) != CORE_OK) {
-        return false;
-    }
-
-    if (UdpTransport_set_peer_endpoint(&app->udp, (UdpPeerEndpointParams){
-            .station = st,
-            .ip_str  = ip_part,
-            .port    = { .port = port_u16 }
-        }) != HAL_OK) {
-        return false;
-    }
-
-    return true;
+    return any_ok;
 }
 
 static void print_usage(const char *prog) {
     (void)fprintf(
         stderr,
-        "Gebruik: %s --id <1..16> [--name <Naam>] [--bind <IP>] [--port <Poort>]\n"
-        "            --peer <ID:Naam:IP:Poort> [--peer ...] [--allow-listen <ID>]\n"
-        "            [--volume <0..100>] [--capture-dev <ALSA>] [--playback-dev <ALSA>]\n"
-        "            [--no-chime] [--no-audio]\n\n"
-        "Voorbeeld (Kastje bij Moeder: geeft ALLEEN post #1 Edwin en #4 Zus luisterrechten):\n"
-        "  %s --id 2 --name Ma-Woonkamer --port 4712 --volume 60 \\\n"
-        "     --peer 1:Edwin:10.8.0.1:4711 --allow-listen 1 \\\n"
-        "     --peer 4:Zus:10.8.0.4:4711   --allow-listen 4 \\\n"
-        "     --peer 5:Buurvrouw:10.8.0.5:4711\n",
+        "Gebruik (Zero-Config Off-Grid LAN Discovery + 'UHUR' v2 Encryptie):\n"
+        "  %s [--name <Naam>] [--kring <KringNaam>] [--allow-listen <NodeCode,...>]\n"
+        "     [--port <AudioPoort>] [--keyfile <Pad>] [--volume <0..100>]\n"
+        "     [--capture-dev <ALSA>] [--playback-dev <ALSA>] [--no-chime] [--no-audio]\n\n"
+        "Voorbeeld (gewoon starten op hetzelfde Wi-Fi / LAN — geen IP-adressen nodig!):\n"
+        "  %s --name Linux-Zolder --kring thuis\n\n"
+        "Voorbeeld (kastje bij Moeder geeft Edwin's NodeCode recht op 30s Welzijns-Luisteren):\n"
+        "  %s --name Ma-Woonkamer --kring thuis --allow-listen A7F3-91C0-4B2E-1108\n",
+        prog,
         prog,
         prog
     );
@@ -187,6 +212,17 @@ NODISCARD static FileDesc create_stop_signalfd(void) {
     return (FileDesc){ .fd = sfd };
 }
 
+static LanDiscoveryBeaconParams make_beacon_params(const AppRuntime_Owned *app) {
+    return (LanDiscoveryBeaconParams){
+        .keyring          = &app->keyring,
+        .local_node_id    = app->local_node_id,
+        .local_pubkey     = app->local_pubkey,
+        .local_boot_salt  = app->local_boot_salt,
+        .local_audio_port = app->bind_port,
+        .station_name     = app->local_name
+    };
+}
+
 static void drain_tx_outbox(AppRuntime_Owned *app) {
     TxEnvelope_Owned env = {0};
     for (size_t guard = 0U; guard < (size_t)UHURA_TX_OUTBOX_CAPACITY; ++guard) {
@@ -206,7 +242,6 @@ static void fill_synth_mic_frame(AppRuntime_Owned *app, PcmFrame_Owned *out_mic)
 
     const DuplexState st = DuplexGate_state(&app->core.duplex_gate);
     if (st == DUPLEX_STATE_TRANSMITTING) {
-        /* Continuous 440 Hz tone during manual PTT in --no-audio test mode */
         const uint32_t step_440_q32 = 39370534U;
         for (size_t i = 0U; i < (size_t)UHURA_SAMPLES_PER_FRAME; ++i) {
             const size_t idx    = (size_t)((app->synth_phase_q32 >> 27U) & 0x1FU);
@@ -214,12 +249,11 @@ static void fill_synth_mic_frame(AppRuntime_Owned *app, PcmFrame_Owned *out_mic)
             app->synth_phase_q32 += step_440_q32;
         }
     } else if (st == DUPLEX_STATE_AUTO_REPLY_TX) {
-        /* Simulated faint door-knock pulse (80 ms every 1.0 s) in --no-audio test mode */
         if ((app->synth_tick_counter % 100U) < 8U) {
             const uint32_t step_220_q32 = 19685267U;
             for (size_t i = 0U; i < (size_t)UHURA_SAMPLES_PER_FRAME; ++i) {
                 const size_t idx    = (size_t)((app->synth_phase_q32 >> 27U) & 0x1FU);
-                out_mic->samples[i] = (int16_t)(TEST_SINE_32[idx] >> 3); /* Faint distant level */
+                out_mic->samples[i] = (int16_t)(TEST_SINE_32[idx] >> 3);
                 app->synth_phase_q32 += step_220_q32;
             }
         }
@@ -243,17 +277,20 @@ int main(int argc, char **argv) {
     app.timer_fd.fd  = -1;
     app.signal_fd.fd = -1;
     app.bind_port    = (UdpPort){ .port = 4711U };
-    copy_cstr_bounded(app.local_name, sizeof(app.local_name), "Brug");
+    copy_cstr_bounded(app.local_name, sizeof(app.local_name), "Linux-Post");
+    copy_cstr_bounded(app.primary_kring, sizeof(app.primary_kring), "thuis");
+    copy_cstr_bounded(app.keyfile_path, sizeof(app.keyfile_path), "uhura_node.key");
     copy_cstr_bounded(app.bind_ip, sizeof(app.bind_ip), "0.0.0.0");
     copy_cstr_bounded(app.cap_dev, sizeof(app.cap_dev), "default");
     copy_cstr_bounded(app.play_dev, sizeof(app.play_dev), "default");
+    KringKeyring_init(&app.keyring);
 
-    StationId local_id        = { .id = 0U };
+    StationId local_id        = { .id = 1U };
     VolumePercent init_volume = { .pct = 80U };
     ChimeMode chime_mode      = CHIME_ENABLED;
     AudioBackendMode aud_mode = AUDIO_MODE_ALSA;
+    bool any_kring_added      = false;
 
-    /* Pass 1: parse station & audio options */
     for (int i = 1; i < argc; ++i) {
         if ((strcmp(argv[i], "--help") == 0) || (strcmp(argv[i], "-h") == 0)) {
             print_usage(argv[0]);
@@ -261,12 +298,25 @@ int main(int argc, char **argv) {
         } else if ((strcmp(argv[i], "--id") == 0) && ((i + 1) < argc)) {
             uint16_t v = 0U;
             if (!parse_u16_strict(argv[++i], &v) || (v < 1U) || (v > (uint16_t)UHURA_MAX_PEERS)) {
-                (void)fprintf(stderr, "Ongeldig --id (verwacht 1..16)\n");
+                (void)fprintf(stderr, "Ongeldig --id (1..16)\n");
                 return 1;
             }
             local_id.id = (uint8_t)v;
         } else if ((strcmp(argv[i], "--name") == 0) && ((i + 1) < argc)) {
             copy_cstr_bounded(app.local_name, sizeof(app.local_name), argv[++i]);
+        } else if ((strcmp(argv[i], "--kring") == 0) && ((i + 1) < argc)) {
+            const char *kr = argv[++i];
+            if (!any_kring_added) {
+                copy_cstr_bounded(app.primary_kring, sizeof(app.primary_kring), kr);
+            }
+            if (KringKeyring_add_kring(
+                    &app.keyring,
+                    (ByteSlice_Loaned){ .data = (const uint8_t *)kr, .len = strlen(kr) }
+                ) == CRYPTO_OK) {
+                any_kring_added = true;
+            }
+        } else if ((strcmp(argv[i], "--keyfile") == 0) && ((i + 1) < argc)) {
+            copy_cstr_bounded(app.keyfile_path, sizeof(app.keyfile_path), argv[++i]);
         } else if ((strcmp(argv[i], "--bind") == 0) && ((i + 1) < argc)) {
             copy_cstr_bounded(app.bind_ip, sizeof(app.bind_ip), argv[++i]);
         } else if ((strcmp(argv[i], "--port") == 0) && ((i + 1) < argc)) {
@@ -277,7 +327,7 @@ int main(int argc, char **argv) {
         } else if ((strcmp(argv[i], "--volume") == 0) && ((i + 1) < argc)) {
             uint16_t vol_u16 = 0U;
             if (!parse_u16_strict(argv[++i], &vol_u16) || (vol_u16 > 100U)) {
-                (void)fprintf(stderr, "Ongeldig --volume (verwacht 0..100)\n");
+                (void)fprintf(stderr, "Ongeldig --volume (0..100)\n");
                 return 1;
             }
             init_volume.pct = (uint8_t)vol_u16;
@@ -289,9 +339,8 @@ int main(int argc, char **argv) {
             chime_mode = CHIME_DISABLED;
         } else if (strcmp(argv[i], "--no-audio") == 0) {
             aud_mode = AUDIO_MODE_SYNTH_NO_HW;
-        } else if (((strcmp(argv[i], "--peer") == 0) ||
-                    (strcmp(argv[i], "--allow-listen") == 0)) && ((i + 1) < argc)) {
-            ++i; /* Handled in pass 2 / pass 3 */
+        } else if ((strcmp(argv[i], "--allow-listen") == 0) && ((i + 1) < argc)) {
+            ++i; /* Applied after IntercomCore_init */
         } else {
             (void)fprintf(stderr, "Onbekende optie: %s\n", argv[i]);
             print_usage(argv[0]);
@@ -299,11 +348,24 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (!StationId_is_valid(local_id)) {
-        (void)fprintf(stderr, "Fout: --id <1..16> is verplicht.\n\n");
-        print_usage(argv[0]);
+    if (!any_kring_added) {
+        (void)KringKeyring_add_kring(
+            &app.keyring,
+            (ByteSlice_Loaned){ .data = (const uint8_t *)"thuis", .len = 5U }
+        );
+    }
+
+    NodeKeypair_Owned loaded_kp = {0};
+    if ((LinuxCryptoHal_load_or_create_identity(app.keyfile_path, &loaded_kp) != HAL_OK) ||
+        (LinuxCryptoHal_random_boot_salt(&app.local_boot_salt) != HAL_OK)) {
+        (void)fprintf(stderr, "Fout: kon node-sleutel ('%s') of CSPRNG niet laden.\n", app.keyfile_path);
+        KringKeyring_wipe(&app.keyring);
         return 1;
     }
+
+    app.local_node_id   = loaded_kp.node_id;
+    app.local_pubkey    = loaded_kp.public_key;
+    app.local_node_code = CryptoIdentity_format_node_code(app.local_node_id);
 
     if (IntercomCore_init(&app.core, (IntercomConfigParams){
             .local_station   = local_id,
@@ -313,73 +375,61 @@ int main(int argc, char **argv) {
             .hangover_frames = { .count = (uint16_t)UHURA_DEFAULT_HANGOVER_FRAMES },
             .chime_mode      = chime_mode
         }) != CORE_OK) {
-        (void)fprintf(stderr, "Fout: IntercomCore_init mislukt.\n");
+        NodeKeypair_wipe(&loaded_kp);
+        KringKeyring_wipe(&app.keyring);
+        return 1;
+    }
+
+    if (IntercomCore_enable_crypto(&app.core, &loaded_kp, app.local_boot_salt) != CORE_OK) {
+        NodeKeypair_wipe(&loaded_kp);
+        IntercomCore_wipe(&app.core);
+        KringKeyring_wipe(&app.keyring);
         return 1;
     }
     IntercomCore_set_user_volume(&app.core, init_volume);
+
+    /* Apply --allow-listen NodeCodes */
+    for (int i = 1; i < argc; ++i) {
+        if ((strcmp(argv[i], "--allow-listen") == 0) && ((i + 1) < argc)) {
+            if (!apply_allow_listen_arg(&app, argv[++i])) {
+                (void)fprintf(stderr, "Fout: ongeldige --allow-listen NodeCode.\n");
+                IntercomCore_wipe(&app.core);
+                KringKeyring_wipe(&app.keyring);
+                return 1;
+            }
+        }
+    }
 
     if (UdpTransport_open(&app.udp, (UdpBindParams){
             .bind_ip   = app.bind_ip,
             .bind_port = app.bind_port
         }) != HAL_OK) {
-        (void)fprintf(stderr, "Fout: kan UDP poort %u op %s niet openen.\n",
-                      (unsigned int)app.bind_port.port, app.bind_ip);
+        (void)fprintf(stderr, "Fout: kan audio UDP poort %u niet openen.\n",
+                      (unsigned int)app.bind_port.port);
+        IntercomCore_wipe(&app.core);
+        KringKeyring_wipe(&app.keyring);
         return 1;
     }
 
-    /* Pass 2: register peers (all default to LISTEN_PERM_DENIED) */
-    size_t peer_count = 0U;
-    for (int i = 1; i < argc; ++i) {
-        if ((strcmp(argv[i], "--peer") == 0) && ((i + 1) < argc)) {
-            const char *spec = argv[++i];
-            if (!parse_and_add_peer(&app, spec)) {
-                (void)fprintf(stderr, "Fout: ongeldige --peer specificatie: %s\n", spec);
-                UdpTransport_close(&app.udp);
-                return 1;
-            }
-            peer_count += 1U;
-        }
+    if (LanDiscovery_open(&app.discovery) != HAL_OK) {
+        (void)fprintf(stderr, "Waarschuwing: kon LAN Discovery poort %u niet openen.\n",
+                      (unsigned int)UHURA_LAN_DISCOVERY_PORT);
     }
 
-    /* Pass 3: apply explicit local --allow-listen permissions (supports "1" or "1,4") */
-    for (int i = 1; i < argc; ++i) {
-        if ((strcmp(argv[i], "--allow-listen") == 0) && ((i + 1) < argc)) {
-            const char *p = argv[++i];
-            bool any_parsed = false;
-            for (size_t guard = 0U; (guard < (size_t)UHURA_MAX_PEERS) && (*p != '\0'); ++guard) {
-                while ((*p == ' ') || (*p == ',') || (*p == ';')) {
-                    ++p;
-                }
-                if (*p == '\0') {
-                    break;
-                }
-                char *endp = NULL;
-                const unsigned long perm_ul = strtoul(p, &endp, 10);
-                if ((endp == p) || (perm_ul < 1UL) || (perm_ul > (unsigned long)UHURA_MAX_PEERS)) {
-                    any_parsed = false;
-                    break;
-                }
-                if (IntercomCore_set_peer_listen_permission(&app.core, (PeerPermissionParams){
-                        .station    = { .id = (uint8_t)perm_ul },
-                        .permission = LISTEN_PERM_ALLOWED
-                    }) != CORE_OK) {
-                    any_parsed = false;
-                    break;
-                }
-                any_parsed = true;
-                p = endp;
-            }
-            if (!any_parsed) {
-                (void)fprintf(stderr, "Fout: ongeldige --allow-listen waarde.\n");
-                UdpTransport_close(&app.udp);
-                return 1;
-            }
-        }
-    }
-
-    if (peer_count == 0U) {
-        (void)fprintf(stderr, "Waarschuwing: geen --peer opgegeven (alleen luisteren).\n");
-    }
+    (void)fprintf(
+        stdout,
+        "========================================================================\n"
+        " UHURA v2 Off-Grid Intercom — '%s'\n"
+        " Mijn NodeCode : %s   (zet deze bij allow_listen op Ma's kastje)\n"
+        " Actieve Kring : %s   (Audio UDP: %u, Discovery UDP: %u)\n"
+        "========================================================================\n",
+        app.local_name,
+        app.local_node_code.chars,
+        app.primary_kring,
+        (unsigned int)app.bind_port.port,
+        (unsigned int)UHURA_LAN_DISCOVERY_PORT
+    );
+    (void)fflush(stdout);
 
     if (AudioHal_open_and_start(&app.audio, (AudioHalConfigParams){
             .capture_device  = app.cap_dev,
@@ -389,12 +439,14 @@ int main(int argc, char **argv) {
         }) != HAL_OK) {
         (void)fprintf(
             stderr,
-            "Fout: kon ALSA devices ('%s' / '%s') niet openen. "
-            "(Tip: gebruik --no-audio voor test zonder geluidskaart).\n",
+            "Fout: kon ALSA ('%s' / '%s') niet openen (tip: gebruik --no-audio om zonder mic/speaker te testen).\n",
             app.cap_dev,
             app.play_dev
         );
+        LanDiscovery_close(&app.discovery);
         UdpTransport_close(&app.udp);
+        IntercomCore_wipe(&app.core);
+        KringKeyring_wipe(&app.keyring);
         return 1;
     }
 
@@ -403,24 +455,31 @@ int main(int argc, char **argv) {
     app.signal_fd = create_stop_signalfd();
 
     if ((app.timer_fd.fd < 0) || (app.signal_fd.fd < 0)) {
-        (void)fprintf(stderr, "Fout: kon timerfd/signalfd niet aanmaken.\n");
         CliControl_close(&app.cli);
         AudioHal_stop_and_close(&app.audio);
+        LanDiscovery_close(&app.discovery);
         UdpTransport_close(&app.udp);
+        IntercomCore_wipe(&app.core);
+        KringKeyring_wipe(&app.keyring);
         return 1;
     }
+
+    /* Fire immediate LAN Discovery beacon at t=0 so peers pair in < 100 ms! */
+    app.last_beacon_tx = monotonic_now_us();
+    LanDiscovery_broadcast_beacons(&app.discovery, make_beacon_params(&app));
 
     uint32_t ui_tick_div = 0U;
     bool running         = true;
 
     while (running) {
-        struct pollfd pfds[4];
-        pfds[0] = (struct pollfd){ .fd = UdpTransport_poll_fd(&app.udp).fd, .events = POLLIN };
-        pfds[1] = (struct pollfd){ .fd = app.timer_fd.fd,                   .events = POLLIN };
-        pfds[2] = (struct pollfd){ .fd = app.signal_fd.fd,                  .events = POLLIN };
-        pfds[3] = (struct pollfd){ .fd = CliControl_poll_fd(&app.cli).fd,   .events = POLLIN };
+        struct pollfd pfds[5];
+        pfds[0] = (struct pollfd){ .fd = UdpTransport_poll_fd(&app.udp).fd,       .events = POLLIN };
+        pfds[1] = (struct pollfd){ .fd = app.timer_fd.fd,                         .events = POLLIN };
+        pfds[2] = (struct pollfd){ .fd = app.signal_fd.fd,                        .events = POLLIN };
+        pfds[3] = (struct pollfd){ .fd = CliControl_poll_fd(&app.cli).fd,         .events = POLLIN };
+        pfds[4] = (struct pollfd){ .fd = LanDiscovery_poll_fd(&app.discovery).fd, .events = POLLIN };
 
-        const int ready = poll(pfds, 4U, 100);
+        const int ready = poll(pfds, 5U, 100);
         if (ready < 0) {
             if (errno == EINTR) {
                 continue;
@@ -438,25 +497,39 @@ int main(int argc, char **argv) {
             break;
         }
 
-        /* 2. Incoming UDP datagrams (may enqueue Challenge/Confirm replies -> drain outbox!) */
+        /* 2. Incoming Off-Grid LAN Discovery beacons (port 4710) */
+        if ((pfds[4].fd >= 0) && ((pfds[4].revents & POLLIN) != 0)) {
+            LanDiscovery_poll_rx(
+                &app.discovery,
+                make_beacon_params(&app),
+                &app.core,
+                &app.udp,
+                now
+            );
+            ui_tick_div = 10U;
+        }
+
+        /* 3. Incoming 'UHUR' v2 encrypted audio/control datagrams */
         if ((pfds[0].revents & POLLIN) != 0) {
             for (size_t rx_i = 0U; rx_i < 32U; ++rx_i) {
                 WireDatagram_Owned rx_dgram = {0};
-                const HalError rx_err = UdpTransport_recv_next(&app.udp, &rx_dgram);
+                StationId hinted_slot       = { .id = 0U };
+                const HalError rx_err = UdpTransport_recv_next(&app.udp, &rx_dgram, &hinted_slot);
                 if (rx_err == HAL_ERR_WOULD_BLOCK) {
                     break;
                 }
                 if ((rx_err == HAL_OK) && rx_dgram.is_valid) {
                     IntercomCore_on_rx_datagram(&app.core, (IntercomRxDatagramParams){
-                        .raw_datagram = WireDatagram_loan(&rx_dgram),
-                        .now          = now
+                        .raw_datagram  = WireDatagram_loan(&rx_dgram),
+                        .now           = now,
+                        .hinted_sender = hinted_slot
                     });
                 }
             }
             drain_tx_outbox(&app);
         }
 
-        /* 3. Interactive CLI commands */
+        /* 4. Interactive CLI commands */
         if ((pfds[3].fd >= 0) && ((pfds[3].revents & POLLIN) != 0)) {
             const CliCommand cmd = CliControl_read_command(&app.cli);
             if (cmd.kind == CLI_CMD_QUIT) {
@@ -510,7 +583,7 @@ int main(int argc, char **argv) {
             ui_tick_div = 10U;
         }
 
-        /* 4. 10 ms deterministic audio & protocol tick */
+        /* 5. 10 ms deterministic audio & protocol tick + 5s LAN Discovery Beacon */
         if ((pfds[1].revents & POLLIN) != 0) {
             uint64_t expirations = 0ULL;
             (void)read(app.timer_fd.fd, &expirations, sizeof(expirations));
@@ -545,13 +618,21 @@ int main(int argc, char **argv) {
                 drain_tx_outbox(&app);
             }
 
+            if ((now.us >= app.last_beacon_tx.us) &&
+                ((now.us - app.last_beacon_tx.us) >= (uint64_t)UHURA_LAN_BEACON_INTERVAL_US)) {
+                app.last_beacon_tx = now;
+                LanDiscovery_broadcast_beacons(&app.discovery, make_beacon_params(&app));
+            }
+
             ui_tick_div += 1U;
             if (ui_tick_div >= 10U) {
                 ui_tick_div = 0U;
                 CliControl_render_status(&app.cli, (CliStatusRenderParams){
-                    .core       = &app.core,
-                    .local_name = app.local_name,
-                    .now        = now
+                    .core            = &app.core,
+                    .local_name      = app.local_name,
+                    .local_node_code = app.local_node_code.chars,
+                    .primary_kring   = app.primary_kring,
+                    .now             = now
                 });
             }
         }
@@ -573,6 +654,9 @@ int main(int argc, char **argv) {
     }
     CliControl_close(&app.cli);
     AudioHal_stop_and_close(&app.audio);
+    LanDiscovery_close(&app.discovery);
     UdpTransport_close(&app.udp);
+    IntercomCore_wipe(&app.core);
+    KringKeyring_wipe(&app.keyring);
     return 0;
 }

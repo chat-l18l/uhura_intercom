@@ -22,8 +22,13 @@ enum {
     UHURA_SAMPLES_PER_FRAME    = 480U,   /* 10 ms @ 48 kHz mono */
     UHURA_PCM_FRAME_BYTES      = 960U,   /* 480 * sizeof(int16_t) */
     UHURA_MAX_OPUS_BYTES       = 256U,
-    UHURA_WIRE_HEADER_BYTES    = 20U,
-    UHURA_MAX_WIRE_BYTES       = 276U,   /* 20 + 256 bytes */
+    UHURA_WIRE_HEADER_BYTES    = 20U,    /* v1 cleartext header */
+    UHURA_WIRE_V2_OUTER_BYTES  = 12U,    /* v2 masked [SenderId32(4B) + Counter(8B)] */
+    UHURA_WIRE_V2_INNER_BYTES  = 16U,    /* v2 encrypted inner header */
+    UHURA_WIRE_V2_MAC_BYTES    = 16U,    /* v2 128-bit Poly1305 tag */
+    UHURA_WIRE_V2_MIN_BYTES    = 44U,    /* 12 + 16 + 0 + 16 bytes */
+    UHURA_WIRE_V2_MAX_BYTES    = 300U,   /* 12 + 16 + 256 + 16 bytes */
+    UHURA_MAX_WIRE_BYTES       = 300U,   /* Holds both v1 (<=276B) and v2 (44..300B) */
     UHURA_MAX_PEERS            = 16U,
     UHURA_MAX_RX_STREAMS       = 4U,
     UHURA_JITTER_CAPACITY      = 32U,    /* Power-of-two: 320 ms max window */
@@ -37,7 +42,14 @@ static_assert(UHURA_SAMPLES_PER_FRAME * 100U == UHURA_SAMPLE_RATE_HZ,
               "UHURA_SAMPLES_PER_FRAME must represent exactly 10 ms at 48 kHz");
 static_assert(UHURA_PCM_FRAME_BYTES == UHURA_SAMPLES_PER_FRAME * sizeof(int16_t),
               "PCM byte size must match 16-bit mono samples per frame");
-static_assert(UHURA_MAX_WIRE_BYTES == UHURA_WIRE_HEADER_BYTES + UHURA_MAX_OPUS_BYTES,
+static_assert(UHURA_WIRE_V2_MIN_BYTES ==
+              (UHURA_WIRE_V2_OUTER_BYTES + UHURA_WIRE_V2_INNER_BYTES + UHURA_WIRE_V2_MAC_BYTES),
+              "v2 min wire datagram size mismatch");
+static_assert(UHURA_WIRE_V2_MAX_BYTES == (UHURA_WIRE_V2_MIN_BYTES + UHURA_MAX_OPUS_BYTES),
+              "v2 max wire datagram size mismatch");
+static_assert(UHURA_MAX_WIRE_BYTES >= (UHURA_WIRE_HEADER_BYTES + UHURA_MAX_OPUS_BYTES),
+              "Max wire datagram must fit v1 datagrams");
+static_assert(UHURA_MAX_WIRE_BYTES == UHURA_WIRE_V2_MAX_BYTES,
               "Max wire datagram size mismatch");
 static_assert(UHURA_MAX_WIRE_BYTES <= 512U,
               "Wire datagram must stay well below WireGuard MTU (1280/1420 bytes)");

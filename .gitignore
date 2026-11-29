@@ -18,6 +18,10 @@ compile_commands.json
 *.exe
 *.out
 
+# Local private node keys & local runtime config (never commit secrets!)
+*.key
+uhura.txt
+
 # Editor & OS files
 .vscode/
 .idea/
