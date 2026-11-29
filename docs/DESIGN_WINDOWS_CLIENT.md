@@ -1,7 +1,7 @@
 # Ontwerp & Implementatie: Native Windows 11 Client (`uhura.exe`)
 
 **Status:** Geïmplementeerd & Native Geverifieerd op Windows 11 (`pixi run build-win`)  
-**Resultaat:** Eén losse, direct startende **native Windows 11 executable (`build-win/uhura.exe`, ~800 KB incl. `libopus`)** zonder installer, zonder externe `.dll`-bestanden en zonder web/Java/.NET-frameworks, gebouwd bovenop exact dezelfde `src/core/` als Linux en ESP32.
+**Resultaat:** Eén losse, direct startende **native Windows 11 executable (`build-win/uhura.exe`, ~911 KB incl. statische `libopus` + *Monocypher* 4.0.2)** zonder installer, zonder externe `.dll`-bestanden en zonder web/Java/.NET-frameworks, gebouwd bovenop exact dezelfde `src/core/` als Linux en ESP32.
 
 ---
 
@@ -20,8 +20,8 @@
 ### Waarom `MinGW-w64` GCC (UCRT) vanuit Pixi in plaats van Microsoft `cl.exe`?
 Microsofts traditionele `cl.exe` (MSVC) ondersteunt moderne **ISO C23** (`[[nodiscard]]`, `<stdatomic.h>`) nog altijd onvolledig. Door in `pixi.toml` het officiële `conda-forge` pakket `gcc_win-64` (GCC 15/16 UCRT cross-compiler) op te nemen:
 - Bouw je vanuit elke Linux- of WSL-terminal zonder `sudo apt` met één commando (`pixi run build-win`) de volledige Windows-versie.
-- Compileert [CMakeLists.txt](../CMakeLists.txt) via `FetchContent` automatisch `libopus` statisch mee (`-static`), zodat `uhura.exe` **nul losse `.dll`-bestanden** nodig heeft en uitsluitend standaard Windows 11 systeem-DLL's aanspreekt (`USER32.dll`, `GDI32.dll`, `WINMM.dll`, `WS2_32.dll` en Windows UCRT).
-- Draaien alle **7 deterministische unit-testsuites** óók 1-op-1 als native Windows `.exe`-bestanden.
+- Compileert [CMakeLists.txt](../CMakeLists.txt) via `FetchContent` automatisch `libopus` statisch mee (`-static`), zodat `uhura.exe` **nul losse `.dll`-bestanden** nodig heeft en uitsluitend standaard Windows 11 systeem-DLL's aanspreekt (`USER32.dll`, `GDI32.dll`, `WINMM.dll`, `WS2_32.dll`, `IPHLPAPI.DLL`, `bcrypt.dll` en Windows UCRT).
+- Draaien alle **9 deterministische unit-testsuites** óók 1-op-1 als native Windows `.exe`-bestanden.
 
 ---
 
@@ -50,9 +50,10 @@ Microsofts traditionele `cl.exe` (MSVC) ondersteunt moderne **ISO C23** (`[[nodi
    - **Cruciale privacy- & antivirus-eigenschap:** bij het opstarten opent `uhura.exe` alléén de luidspreker; de fysieke Windows-microfoon (`waveInOpen`) blijft bij rust **100% gesloten** en gaat pas *on-demand* open wanneer de gebruiker op Spreken drukt of een geautoriseerd 30s-luistervenster actief is. Dit voorkomt zowel onterechte Windows Defender AI-spywaremeldingen bij het opstarten als een permanent brandend microfoon-icoontje in de Windows 11-taakbalk.
 2. **Windows 11 Manifest & Versie-informatie (`uhura.rc` + `uhura.manifest`):**
    - Ingebakken via `windres` met `asInvoker` UAC-rechten, Windows 10/11 compatibiliteits-GUID, `PerMonitorV2` DPI-scherpte en `VS_VERSION_INFO` metadata.
-3. **Netwerk (`src/platform/win32/net_winsock.c`):**
-   - Non-blocking Winsock2 UDP unicast met `InetPtonA` (IPv4 & IPv6, nul `malloc`/DNS-blokkades).
-4. **GUI & Dubbelklik-Configuratie (`src/platform/win32/main_win32.c`):**
+3. **Sleutelopslag & Netwerk (`identity_win32.c` + `net_winsock.c`):**
+   - Persistente 32-byte sleutelseed (`uhura_node.key` naast `uhura.exe`) gevoed door `BCryptGenRandom`.
+   - Zero-`malloc` Multi-NIC Off-Grid LAN Discovery op UDP poort `4710` via `GetIpAddrTable()` (stuurt `108 B` `LAN_BEACON` zowel op echte Wi-Fi/Ethernet-adapters als op virtuele switches uit) + non-blocking Winsock2 `'UHUR'` v2 audio op poort `4711`.
+4. **GUI, `[Kopieer Code]` & Zero-Config Opstart (`src/platform/win32/main_win32.c`):**
    - Geen globale variabelen (`WinAppRuntime_Owned*` hangt aan het venster via `GWLP_USERDATA`), en exacte `10,00 ms` klok-tracking via `QueryPerformanceCounter`.
+   - Start direct **zónder `uhura.txt`** op in `kring = thuis` met de Windows-computernaam, toont bovenaan de permanente **`Mijn Code: XXXX-XXXX-XXXX-XXXX`** met een **`[Kopieer Code]`** klembordknop, en ondersteunt optioneel `uhura.txt` (`name = ...`, `kring = ...`, `allow_listen = XXXX-XXXX-XXXX-XXXX`).
    - **Echte vasthoud-knoppen met de muis (`SetCapture` op `WM_LBUTTONDOWN` / `WM_LBUTTONUP`):** Knop ingedrukt houden = spreken, loslaten = luisteren (of bij de oranje Welzijns-knop: automatisch 30 seconden gevoelig meeluisteren).
-   - **Automatische `uhura.txt` naast `uhura.exe`:** Ondersteunt o.a. meerdere gemachtigde familieleden voor de meeluister-functie op één regel (`allow_listen = 1, 4`) of op losse regels onder elkaar.
