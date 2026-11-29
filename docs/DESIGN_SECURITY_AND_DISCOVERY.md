@@ -91,3 +91,48 @@ Met meerdere eigen Linux-VPS'en met vaste IPv4-adressen in Amsterdam krijgt elk 
 2. **Direct LAN (`0 ms` omweg):** Staan twee kastjes in hetzelfde huis (*Ma-Beneden* en *Ma-Boven*), dan wint het directe LAN-pad binnen 1 ms.
 3. **Direct WAN via Simultaneous UDP Hole Punching (`0 ms` omweg):** De 15s `'UHUR'` v2 heartbeats naar elkaars `WAN IP:poort` prikken beide thuisrouters (KPN/Ziggo/Odido) naar elkaar open en houden het NAT-pad warm. Verandert een router 's nachts van IP, dan werkt *Authenticated Roaming* het adres direct bij.
 4. **Eduroam / CGNAT Relay Fallback (`+6..12 ms` via Amsterdam):** Komen directe UDP-probes na 3 pogingen niet door (zoals achter *Symmetric NAT* of geblokkeerde UDP op **Eduroam**), dan schakelt die peer-koppeling automatisch over naar blinde doorgeleiding van dezelfde versleutelde ~84-byte pakketjes via UDP `443` of uitgaande **TCP/TLS `443`** (`TCP_NODELAY`) via het Amsterdamse Switchboard.
+
+---
+
+## 5. Volledige Off-Grid LAN Discovery Specificatie (0% Internet, 0% Server, 0% NTP)
+
+### 5.1 Doelscenario ("Zolder ↔ Woonkamer ↔ Schuur")
+Wanneer de internetverbinding buiten het huis uitvalt (of op een boerderij, schip, camper of bouwplaats waar alleen een lokaal Wi-Fi netwerk hangt op `192.168.x.x`, `10.x.x.x` of zelfs zonder DHCP op `169.254.x.x`), moeten alle intercoms binnen hetzelfde lokale netwerk elkaar **volledig zelfstandig** vinden en veilig met elkaar blijven praten — inclusief *Kringen* en het *30-seconden Roep & Luister* recht.
+
+### 5.2 De 802.11 Wi-Fi Regels: Alleen *Vinden* via Broadcast/Multicast, *Praten* via Unicast
+1. **Waarom audio nooit over Wi-Fi Multicast gaat:** 802.11 Wi-Fi verstuurt broadcast/multicast op lage basissnelheid zónder Link-Layer `ACK` of hertransmissie. Door een buitenmuur richting een schuur geeft dat zwaar pakketverlies. Daarom gaat **uitsluitend** het 5-seconden ontdekkingsbaken over broadcast/multicast, en loopt alle audio + heartbeat direct over **betrouwbare UDP Unicast**.
+2. **Dubbele Verzending per Netwerkkaart (Subnet-Broadcast + Multicast):**
+   - Sommige switches/mesh-repeaters knijpen IPv4-multicast af door gebrekkige *IGMP Snooping*, terwijl een pc met meerdere netwerkkaarten (zoals Windows 11 met een virtuele WSL2-switch) algemene `255.255.255.255` pakketten vaak op de verkeerde adapter verstuurt.
+   - Daarom stuurt elke node zijn baken elke **5 seconden** op **élke actieve niet-loopback IPv4-adapter** naar twee doelen op poort `UHURA_LAN_DISCOVERY_PORT = 4710`:
+     1. **Gerichte Subnet-Broadcast:** `(adapter_ip & adapter_mask) | (~adapter_mask)` (bijv. `192.168.1.255:4710` of `10.0.0.255:4710`).
+     2. **Administratieve Multicast-groep:** `239.255.85.72:4710` (`85='U'`, `72='H'`).
+   - *Nul-`malloc` interface-opvraging per platform:* Linux via `getifaddrs()`/`ioctl(SIOCGIFCONF)`, Windows 11 via `GetIpAddrTable()` (`iphlpapi.dll` op een stackbuffer), ESP32 via `esp_netif_get_ip_info()` met `CONFIG_LWIP_AUTOIP=y` zodat ook routerloze `169.254.x.x` link-local netwerken werken.
+3. **Directe Unicast-Echo (< 1 seconde koppeltijd):**
+   - Ontvangt post B een geldig baken van post A zonder `BEACON_FLAG_UNICAST_REPLY` (of van een onbekende/herstarte sessie), dan stuurt post B **onmiddellijk éénmalig een Unicast-baken terug** mét `BEACON_FLAG_UNICAST_REPLY` naar het bron-IP van post A. Zelfs als broadcast maar één kant op door een Wi-Fi repeater komt, kennen beide posten elkaar direct!
+
+### 5.3 Off-Grid Kring-Sleutel & Exacte 108-Byte `LAN_BEACON` Layout
+Er is geen centrale server nodig om Kringen en encryptie op het LAN te laten werken:
+- Uit elke ingestelde kringnaam (standaard `"thuis"` indien niet ingevuld, max `UHURA_MAX_KRINGEN = 4` per kastje) leidt het kastje lokaal een 32-byte sleutel af:
+  `KringKey = BLAKE2b_256("UHURA-KRING-V2:" || kring_naam)`
+- Het baken wordt versleuteld en geauthenticeerd met Monocypher's `crypto_aead_lock` (`XChaCha20-Poly1305` met 24-byte random nonce):
+
+| Byte-offset | Grootte | Veld | Toelichting |
+|---:|---:|---|---|
+| `0..23` | `24 B` | `RandomNonce` | Uit OS/hardware RNG (voorkomt elk herhalend patroon op de draad). |
+| `24..27` | `4 B` | `InnerMagic` *(versleuteld)* | `'U','H','L','N'` — pas zichtbaar ná succesvolle ontsleuteling met `KringKey`. |
+| `28` | `1 B` | `Version` *(versleuteld)* | `0x02`. |
+| `29` | `1 B` | `BeaconFlags` *(versleuteld)* | Bit 0 = `BEACON_FLAG_UNICAST_REPLY`. |
+| `30..31` | `2 B` | `AudioUdpPort` *(versleuteld)* | Big-endian unicast poort waarop dit kastje `'UHUR'` v2 spraak ontvangt (bijv. `4711`). |
+| `32..35` | `4 B` | `BootSessionSalt` *(versleuteld)* | Willekeurig 32-bit getal getrokken bij opstarten (zie §5.4). |
+| `36..43` | `8 B` | `SenderNodeId` *(versleuteld)* | Eerste 8 bytes van `BLAKE2b(PublicKey)` — vaste wereldwijde identiteit. |
+| `44..75` | `32 B` | `SenderPublicKey` *(versleuteld)* | `X25519` publieke sleutel om direct de 1-op-1 sessiesleutel te berekenen. |
+| `76..91` | `16 B` | `StationName` *(versleuteld)* | Leesbare naam (bijv. `"Zus - Schuur"`). |
+| `92..107` | `16 B` | `Poly1305Tag` | 128-bit authenticatie-tag onder `KringKey`. |
+
+**Totaal:** Exact **`108 bytes`** per 5 seconden (`static_assert(UHURA_LAN_BEACON_BYTES == 108U)`).
+
+### 5.4 De "Zero-Wall-Clock" Regel (Immuun voor Ontbrekende NTP-Klok na Stroomuitval)
+Bij een stroomstoring zonder internet staat de klok van ESP32-kastjes en Raspberry Pi's zonder batterij bij herstart op `1 januari 1970`. Daarom geldt in heel UHURA:
+1. **Nooit wandklok-tijd (`time()` / kalenderdatum) gebruiken** in certificaten, sessies of timeouts — uitsluitend relatieve ticks sinds opstarten (`MonotonicTimeUs`).
+2. **Anti-Replay Reset via `BootSessionSalt`:** Wanneer het kastje in de schuur herstart, begint zijn pakketteller weer bij `0`, maar trekt zijn hardware-RNG een **nieuwe `BootSessionSalt`**. Zodra een geauthenticeerd baken (of handshake) met die nieuwe `BootSessionSalt` binnenkomt, reset de ontvanger veilig het 64-bit anti-replay schuifvenster voor die peer zonder dat er een klok aan te pas komt.
+3. **Naadloze Samenwerking LAN + Internet:** In de `PeerTable` van elk kastje bewaart een peer zowel zijn `lan_endpoint` (gevoed door `LAN_BEACON`) als zijn `wan_endpoint` (gevoed door het Switchboard). Zolang `lan_endpoint` vers is (< 16s geleden gehoord), kiest de verzender **altijd het directe lokale Wi-Fi pad** — valt buiten de glasvezel van KPN weg, dan loopt elk gesprek tussen zolder, woonkamer en schuur zonder één hapering door!

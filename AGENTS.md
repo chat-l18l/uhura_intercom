@@ -118,3 +118,23 @@ Controleer vóór elke oplevering van code elk punt:
 - [ ] Geen globale variabelen; alle state expliciet via context-structs?
 - [ ] `assert()` op pre-/post-condities, `_Static_assert()` op kritieke groottes, en `NODISCARD` op alle foutcodes/resources?
 - [ ] Bevat `core/` nul Linux-, netwerk- of audio-systeemheaders?
+
+---
+
+## 4. Projectgeheugen, Systeeminvarianten & Canonieke Ontwerpdocumenten
+
+Raadpleeg vóór het wijzigen van protocollen, DSP, platform-HAL of netwerklogica altijd de bijbehorende ontwerpdocumenten in `docs/`:
+
+- **`docs/REQUIREMENTS_AND_ROADMAP.md`** — Masterplan over de **3 target-platformen** (`Linux`, `Windows 11 uhura.exe`, `ESP32 met 8 MB PSRAM + I2S + MCP23017`), architectuurbesluiten (`Besluit 1 t/m 10`) en fasering.
+- **`docs/DESIGN.md`** — Basisarchitectuur `src/core/`, 48 kHz / 10 ms Opus zero-`malloc` profiel, jitterbuffer (FEC/PLC) en lock-free `SpscPcmRing_Owned`.
+- **`docs/DESIGN_CARE_LISTEN.md`** — Welzijnsoproep ("Roep & 30s Luisteren"): harde 30,0s limiet (`3000` ticks, nooit "oneindig open"), lokale `PeerListenPermission` voor meerdere naasten (`allow_listen = 1, 4`) met strikte 1-op-1 retour-exclusiviteit, eenmalige 64-bit `ChallengeNonce`, 100% Nood-Volume Override, `OPUS_AUTO` + `+24 dB` Far-Field AGC met *Noise-Floor Gain Cap* en `120 ms` voor-toon vóór microfoonopening.
+- **`docs/DESIGN_WINDOWS_CLIENT.md`** — Standalone Windows 11 GUI (`pixi run build-win` met `gcc_win-64`, statische `libopus`, `0` externe DLL's, `uhura.rc` + `uhura.manifest`, en *on-demand* microfoonopening tegen Windows Defender AI false-positives).
+- **`docs/DESIGN_SECURITY_AND_DISCOVERY.md`** — `'UHUR'` v2 per-datagram AEAD + QUIC-stijl *Header Protection* via *Monocypher* (~84B pakketten, 0 grote libraries, packet-loss immuun, DoS-trechter vóór `libopus`), Dual-VPS Switchboard (Amsterdam), Eduroam TCP/TLS-443 fallback én **100% Off-Grid LAN Discovery** (`108B LAN_BEACON` op Subnet-Broadcast + Multicast `239.255.85.72:4710` met `BLAKE2b` Kring-sleutel).
+- **`docs/PROJECT_LOG_BLOG_NOTES.md`** — Verhaallijnen en ontwerp-onderbouwingen voor *hexnut.net*, *Elektor Magazine* en *Fontys ICT*.
+
+### Kritieke Systeeminvarianten (Nooit Breken!)
+1. **Zero-Bloat & < 2s Incrementele Build:** Alleen `libopus` (en 2 losse C-bestanden van *Monocypher* in `core/`); geen OpenSSL, JSON-bibliotheken of zware frameworks.
+2. **Zero-Wall-Clock (Geen NTP-eis):** Gebruik **nooit** kalendertijd (`time()` / verloopdata) in protocol of timeouts, uitsluitend `MonotonicTimeUs` + een random `BootSessionSalt` uit de hardware-RNG zodat koude off-grid herstarts op `1970-01-01` na stroomuitval altijd werken.
+3. **ESP32 Geheugenscheiding (8 MB PSRAM waarvan 4 MB gemapt):** Grote `_Owned` contexten (`IntercomCore_Owned`) mogen in gemapte PSRAM (`EXT_RAM_BSS_ATTR`), maar **I2S DMA-buffers, `SpscPcmRing_Owned` en GPIO/I2C-interruptdata MOETEN in interne SRAM blijven** zodat NVS-flash-schrijfacties nooit audio-haperingen of cache-panics veroorzaken. Zet grote contexten nooit op kleine Windows (1 MB) of FreeRTOS (8–16 KB) stacks.
+4. **Wi-Fi 802.11 Regel:** Broadcast/Multicast uitsluitend voor het 5-seconden ontdekkingsbaken (`108B`); alle spraak en heartbeats altijd over gerichte UDP Unicast.
+5. **Lokale Privacy-Autoriteit:** Toestemming om het 30s luistervenster te openen (`LISTEN_PERM_ALLOWED`) woont uitsluitend lokaal op het ontvangende kastje zelf — een externe server mag dit recht nooit kunnen toekennen.

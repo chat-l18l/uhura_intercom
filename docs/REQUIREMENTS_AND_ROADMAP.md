@@ -92,6 +92,12 @@ We hoeven het wiel niet opnieuw uit te vinden; twee eerdere eigen projecten leve
 - **Compiler & Packaging:** Gebruik **MinGW-w64 GCC** (cross-compile vanuit Linux/WSL in ~2 seconden) of **LLVM/Clang** op Windows in plaats van Microsofts `cl.exe`, zodat volledige C23 en `<stdatomic.h>` ondersteund blijven en `libopus` statisch meegelinkt wordt tot **één losse `uhura.exe` (< 500 KB)** zonder losse DLL's of installers.
 - **Cross-platform Geheugenregel:** Omdat een Windows `.exe` standaard slechts 1 MB stack heeft (en een ESP32-taak 8–16 KB, tegenover 8 MB op Linux), plaatsen alle platform-entrypoints de grote top-level context (`AppRuntime_Owned` / `IntercomCore_Owned`) in statische opslag of een opstart-arena en nooit op een kleine functie-stack.
 
+### Besluit 10 — 100% Off-Grid LAN-Werking Zónder Internet, Server of NTP-Klok
+- **Context:** Als thuis de internetverbinding eruit ligt (of op een erf/boot/camper met enkel een lokaal Wi-Fi netwerk tussen bijv. *Zolder*, *Woonkamer* en *Schuur*), mogen de intercoms niet afhankelijk zijn van het externe Switchboard of van een internet-tijdserver (NTP).
+- **Keuze (volledig gespecificeerd in [DESIGN_SECURITY_AND_DISCOVERY.md](./DESIGN_SECURITY_AND_DISCOVERY.md) §5):**
+  1. **Versleuteld 108-byte `LAN_BEACON` elke 5s op Subnet-Broadcast + Multicast (`239.255.85.72:4710`):** Uit de lokale `kring`-naam (standaard `"thuis"`) wordt met `BLAKE2b` direct een 32-byte groepssleutel afgeleid waarmee posten op hetzelfde Wi-Fi elkaars `NodeId`, naam en `X25519` publieke sleutel zonder server leren kennen, gevolgd door directe Unicast audio.
+  2. **Zero-Wall-Clock & AutoIP (`169.254.x.x`):** Geen enkele controle gebruikt kalendertijd (zodat een koude herstart op `1970-01-01` na stroomuitval nooit faalt; anti-replay reset via een random `BootSessionSalt`), en met `LWIP_AUTOIP` werkt het zelfs op een kaal Wi-Fi punt zonder DHCP-router.
+
 ---
 
 ## 4. Stapsgewijze Roadmap (Bouw & Test per Fase)

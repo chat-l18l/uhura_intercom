@@ -151,3 +151,28 @@ In plaats van een kolossale bibliotheek als OpenSSL mee te slepen, voegen we str
 - **QUIC-stijl *Header Protection* ("Zero-Magic"):** De eerste bytes (inclusief pakketnummer) worden per pakket gemaskeerd met een hash van de steeds wisselende `Poly1305`-tag achteraan het pakket. Voor Wireshark en elke firewall zijn alle 84 bytes van kop tot staart pure willekeurige ruis zonder één herkenbaar patroon.
 - **DoS-Trechter vóór `libopus`:** Elk binnenkomend pakket doorloopt eerst lengte-, slot- en anti-replay-checks (~20 CPU-instructies) en de ultrasnelle `Poly1305`-controle (~400 cycles ≈ 0,1 µs). Eén fout bitje = direct weggooien. De kostbare `libopus`-decoder ziet dus **nooit** één byte van een vreemde.
 - **Nul TLS-bloat voor Eduroam:** Zelfs voor de TCP/TLS-443 fallback gebruiken we wat het platform al in huis heeft (Windows `SChannel` in System32, ESP-IDF `esp-tls` in ROM/SDK, en Nginx/Caddy voor een kale C-daemon op twee redundante eigen VPS'en in Amsterdam). Bouwtijd van het hele project blijft ~2 seconden!
+
+---
+
+## Aflevering / Thema 8: 100% Off-Grid tussen Zolder, Woonkamer en Schuur — Als het Internet Platligt
+
+Veel moderne "slimme" apparaten in huis hebben een bizarre eigenschap: zodra de glasvezelkabel in de straat geraakt wordt door een graafmachine, kun je de lamp of deurbel op twee meter afstand niet meer bedienen omdat de cloud-server onbereikbaar is.
+
+Voor een familie-intercom is dat onacceptabel. Stel: jij werkt op zolder, moeder zit beneden in de woonkamer en je zusje is buiten in de schuur aan het klussen (binnen bereik van hetzelfde thuis-Wi-Fi, maar zónder internetroute naar buiten). Dan moet het systeem **100% zelfstandig ("Off-Grid")** werken — zonder handmatig IP-adressen over te typen.
+
+### Waarom Wi-Fi Multicast alléén voor het "vinden" gebruikt mag worden (niet voor de spraak!)
+Op 802.11 Wi-Fi worden broadcast- en multicast-pakketten op lage basissnelheid uitgezonden én krijgen ze **geen ontvangstbevestiging (`ACK`) of automatische hertransmissie** van de Wi-Fi-radio. Door een stenen buitenmuur richting een schuur sneuvelt daardoor al gauw een flink deel van multicast-audio.
+
+De truc is een strikte taakverdeling:
+1. **Elkaar vinden (elke 5 seconden één pakketje van 108 bytes):** Elk kastje stuurt op al zijn actieve lokale netwerkkaarten een piepklein ontdekkingsbaken naar zowel het **Subnet-Broadcast adres** (bijv. `192.168.1.255:4710`, immuun voor switches met kapotte *IGMP Snooping*) als een vaste **Multicast-groep** (`239.255.85.72:4710`). Zodra de woonkamer één baken uit de schuur hoort, schiet hij direct een **Unicast**-antwoord terug. Binnen één seconde kennen zolder, woonkamer en schuur elkaar.
+2. **Praten (100 pakketjes/s via gerichte UDP Unicast):** Alle daadwerkelijke spraak loopt daarna rechtstreeks van IP naar IP over Wi-Fi Unicast — mét volle hardware-hertransmissies en minder dan `2 ms` vertraging.
+
+### Kringen én Encryptie blijven Off-Grid gewoon werken!
+Je zou denken dat je zonder server de Kringen of de versleuteling moet uitschakelen, maar met een klein beetje cryptografie hoeft dat helemaal niet:
+- Uit het lokale kring-woord in de configuratie (standaard simpelweg `kring = thuis`) berekent elk kastje zelf met `BLAKE2b` dezelfde 32-byte groepssleutel.
+- Daarmee pakken de kastjes op zolder, beneden en in de schuur elkaars 108-byte baken uit, lezen elkaars naam en `X25519` publieke sleutel, en schakelen naadloos over op **exact hetzelfde eind-tot-eind versleutelde `'UHUR'` v2 protocol** als over het internet — inclusief de lokale toestemming voor het 30-seconden *Roep & Luister* venster bij moeder!
+
+### De vergeten Off-Grid valkuil: De "1 januari 1970" Klok na Stroomuitval
+Nog een klassieker waar veel IoT-producten op sneuvelen: na een stroomstoring in de wijk zonder internet start een ESP32 of Raspberry Pi op zonder *NTP-tijdserver*, waardoor de interne klok op `1 januari 1970` denkt te staan. Protocollen die op kalendertijd of certificaten met verloopdatum leunen, weigeren dan elke dienst.
+
+UHURA gebruikt daarom **nergens in de code kalendertijd**: alle timers tellen puur in relatieve microseconden sinds het opstarten, en een vers willekeurig getal uit de hardware-ruisgenerator (`BootSessionSalt`) bij elke start zorgt dat de beveiliging na een stroomonderbreking direct weer synchroon loopt. Zelfs als er helemáál geen router meer is en er alleen nog een los 12V Wi-Fi access-point aan een accu hangt, geven de kastjes zichzelf een `169.254.x.x` link-local adres en blijven zolder, woonkamer en schuur gewoon verbonden.

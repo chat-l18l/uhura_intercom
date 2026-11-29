@@ -21,7 +21,7 @@ UHURA lost een concreet menselijk probleem op: **direct, helder en zorgeloos ste
   - Telefoons liggen vaak in een andere kamer en smartwatches of noodkettingen liggen aan de lader of zijn af tijdens het douchen. Specifiek door de bewoner gemachtigde naasten (en *niemand* anders, lokaal op het kastje vergrendeld!) kunnen een **Welzijnsoproep op noodvolume** starten, waarna één of meerdere kastjes in huis (bijv. *Woonkamer* én *Overloop/Badkamer*) synchroon **30 seconden gevoelig terugluisteren** zonder dat er een knop hoeft te worden ingedrukt — zodat zelfs zacht roepen of kloppen op een deur van afstand direct wordt gehoord, met duidelijke indicatie in welke ruimte het geluid klinkt (zie [docs/DESIGN_CARE_LISTEN.md](./docs/DESIGN_CARE_LISTEN.md)).
 - **Slimme "Kringen" & Overal Verbinding (van Huiskamer tot Eduroam):**
   - Elke intercom kan lid zijn van één of meerdere **Kringen** (via een simpele koppelcode). Zo kan *Jij* praten met *Ma* en *Zus*, en kan *Zus* daarnaast praten met haar *Schoonmoeder*, zonder dat *Schoonmoeder* bij jou op een knop verschijnt.
-  - Werkt thuis stekker-erin zonder VPN (via een eenmalig Wi-Fi Captive Portal en automatische UDP Hole Punching), blijft werken zonder centrale server op bekende IP's/LAN, én heeft een versleutelde poort-443 fallback voor strenge bedrijfs- en universiteitsnetwerken zoals **Eduroam**.
+  - Werkt **100% Off-Grid op hetzelfde thuis-Wi-Fi** (bijv. tussen zolder, woonkamer en schuur als het internet eruit ligt, zelfs zonder router of NTP-klok!), werkt thuis stekker-erin over internet zonder VPN (via automatische UDP Hole Punching), én heeft een versleutelde poort-443 fallback voor strenge bedrijfs- en universiteitsnetwerken zoals **Eduroam**.
 
 ---
 
