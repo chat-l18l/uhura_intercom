@@ -64,15 +64,12 @@ We hoeven het wiel niet opnieuw uit te vinden; twee eerdere eigen projecten leve
   2. Elk kastje genereert bij zijn allereerste boot éénmalig een eigen `X25519` sleutelpaar in NVS/disk; een **64-bit `NodeId`** (fingerprint van de publieke sleutel) identificeert het kastje op het netwerk.
   3. Elk kastje beheert **lokaal** zijn eigen knoppentoewijzing (`Knop 1 -> NodeId Ma`, `Knop 2 -> NodeId Zus`) zodat knoppen nooit spontaan van volgorde wisselen.
 
-### Besluit 5 — De 4-Traps "Eduroam-Proof" Verbindingsladder + Eind-tot-Eind Crypto
-- **Context:** Thuis bij Ma & Zus werkt directe UDP Hole Punching zonder VPN uitstekend, maar in een universitair lab op **Eduroam** blokkeren *Symmetric Enterprise NAT* en strenge firewalls inkomend én vaak willekeurig uitgaand UDP.
-- **Keuze:**
-  1. Elk `'UHUR'` v2 audiopakket wordt **eind-tot-eind versleuteld en geauthenticeerd** (`ChaCha20-Poly1305`, ~16–24 bytes overhead, 0 `malloc`). Onbekende afzenders worden altijd genegeerd; geldige pakketten van een bekende `NodeId` vanaf een nieuw IP werken direct het peer-adres bij (*Authenticated Roaming*).
-  2. Per peer kiest de netwerklaag automatisch de hoogst werkende trap:
-     - **Trap 1 — Direct LAN / Bekend IP / VPN** (`0 ms` extra, inclusief optionele LAN-broadcast discovery op hetzelfde Wi-Fi).
-     - **Trap 2 — Direct Internet via UDP Hole Punching** (`0 ms` extra, via STUN op het Switchboard + 15s keepalives).
-     - **Trap 3 — Blinde UDP-443 Relay** op het Switchboard (als hole-punch faalt door Symmetric NAT maar UDP `443` openstaat).
-     - **Trap 4 — Uitgaande TCP/TLS-443 Relay ("Eduroam-modus"):** Als UDP geen respons krijgt (precies zoals de 4G CGNAT-situatie in `microlink/ml_derp.c`), tunnelen we dezelfde versleutelde ~80-byte `'UHUR'` pakketten over één uitgaande TCP/TLS verbinding op poort `443` met `TCP_NODELAY`. Omdat de audio al eind-tot-eind versleuteld is, hoeft het Switchboard niets te decoderen en kan het nooit meeluisteren.
+### Besluit 5 — De 4-Traps "Eduroam-Proof" Verbindingsladder, Zero-Magic Stealth & DoS-Trechter
+- **Context:** Thuis bij Ma & Zus werkt directe UDP Hole Punching zonder VPN uitstekend, maar op **Eduroam** blokkeren *Symmetric Enterprise NAT* en DPI-firewalls herkenbare VPN/UDP-protocollen (zelfs standaard WireGuard `04 00 00 00` en Tailscale `"TS💬"` hebben vaste byte-signatures). Daarnaast mag een stroom valse pakketten een ESP32 of VPS nooit qua CPU uitputten.
+- **Keuze (volledig uitgewerkt in [DESIGN_SECURITY_AND_DISCOVERY.md](./DESIGN_SECURITY_AND_DISCOVERY.md)):**
+  1. **Per-Datagram AEAD + QUIC-stijl *Header Protection* via Monocypher (0 externe libraries!):** Elk `'UHUR'` v2 pakket (~84 bytes op de draad, tegenover ~60 bytes in v1) wordt zelfstandig versleuteld en geauthenticeerd met `ChaCha20-Poly1305` + `BLAKE2b` header-maskering (2 losse C-bestanden van *Monocypher*, ~15 KB, `0` `malloc`). Hierdoor staat er **géén enkele vaste herkenbare byte** meer op de draad en veroorzaakt zelfs zwaar pakketverlies of reordering **nooit** synchronisatieverlies.
+  2. **Goedkoopste-Check-Eerst DoS-Trechter:** Lengte → lokaal slot → 64-bit anti-replay bitmap → 400-cycle `Poly1305` MAC worden gecontroleerd **vóór** `libopus` of de jitterbuffer ooit één byte te zien krijgt.
+  3. **Dual-VPS Switchboard in Amsterdam + 4-Traps Padkeuze:** Met twee eigen Linux VPS'en in Amsterdam als primaire + backup Switchboard kiest elke peer automatisch: (1) Direct LAN (`0 ms`) → (2) Direct WAN UDP Hole Punching (`0 ms`) → (3) Blinde UDP-443 Relay → (4) Uitgaande TCP/TLS-443 Relay ("Eduroam-modus", gebruikmakend van reeds ingebouwde OS/ESP-IDF TLS zonder OpenSSL-bloat).
 
 ### Besluit 6 — Bediening via `MCP23017` (I2C + Interrupt) & Directe Persoonsknoppen
 - **Keuze:**
@@ -119,21 +116,20 @@ Elke fase heeft een heldere afbakening, een eigen kort detail-ontwerp vooraf, en
   - Setup-modus te activeren via knopcombinatie op de `MCP23017`, met duidelijke LED-indicatie ("Instelmodus actief").
 - **Oplevertest Fase 3:** Verbinden via telefoon met het Captive Portal, Wi-Fi + hotspot instellen, en verifiëren dat het kastje na stroomonderbreking binnen ~2 seconden weer online is.
 
-### Fase 4 — `'UHUR'` v2: `NodeId`, Eind-tot-Eind Encryptie, NVS Peer-Cache & Roaming
-- **Doel:** Identiteit loskoppelen van IP-adressen en alle spraak cryptografisch beveiligen.
+### Fase 4 — `'UHUR'` v2: `NodeId`, Zero-Magic Crypto, DoS-Trechter & Roaming
+- **Doel:** Identiteit loskoppelen van IP-adressen en alle spraak onzichtbaar en onvervalsbaar beveiligen zonder externe crypto-libraries (zie [DESIGN_SECURITY_AND_DISCOVERY.md](./DESIGN_SECURITY_AND_DISCOVERY.md)).
 - **Onderdelen:**
-  - Uitbreiden wire-protocol naar `'UHUR'` v2 met 64-bit `NodeId` en `X25519` + `ChaCha20-Poly1305` (kleine zero-`malloc` C-module, afgeleid van Monocypher / `microlink` crypto).
-  - Lokale knop-naar-`NodeId` tabel en persistente peer-cache in NVS (ESP32) en bestand (Linux).
-  - *Authenticated Endpoint Roaming* + LAN-discovery op hetzelfde Wi-Fi subnet.
-  - Uitgebreide Linux unit-tests voor corrupte pakketten, replay-protectie, onbekende bellers en IP-wissels tijdens een gesprek.
-- **Oplevertest Fase 4:** Twee kastjes wisselen van IP-adres / Wi-Fi naar hotspot zonder dat configuratie hoeft te worden aangepast, terwijl ongeauthenticeerde UDP-pakketten 100% worden geweigerd.
+  - Inbouwen van *Monocypher* (`monocypher.c/.h` in `src/core/`, `0` `malloc`, ~15 KB): `X25519` + per-datagram `ChaCha20-Poly1305` + QUIC-stijl `BLAKE2b` header-maskering (~84 bytes/pakket, 100% packet-loss bestendig en zonder herkenbare `'UHUR'` signature op de draad).
+  - Lokale knop-naar-`NodeId` tabel, 64-bit anti-replay schuifvenster en persistente peer-cache in NVS (ESP32) en bestand (Linux/Windows).
+  - Uitgebreide unit-tests voor zwaar pakketverlies, reordering, DoS-floods met valse pakketten en naadloze IP-roaming tijdens een gesprek.
+- **Oplevertest Fase 4:** Wireshark ziet enkel onherkenbare 84-byte ruispakketjes, 30% gesimuleerd pakketverlies geeft géén crypto-desync, en ongeauthenticeerde pakketten raken nooit `libopus`.
 
-### Fase 5 — Switchboard (Django), "Kringen", UDP Hole-Punching & Eduroam TCP-443 Relay
-- **Doel:** Stekker-erin autoconfiguratie tussen huishoudens (*Ma / Zus / Schoonmoeder*) én gegarandeerde verbinding vanuit het **Eduroam**-lab.
+### Fase 5 — Dual-VPS Switchboard (Amsterdam), "Kringen", Hole-Punching & Eduroam TCP-443 Relay
+- **Doel:** Stekker-erin autoconfiguratie met alléén een `kring = ...` code tussen huishoudens (*Ma / Zus / Schoonmoeder*) én gegarandeerde verbinding vanuit het **Eduroam**-lab, volledig in eigen beheer op twee Amsterdamse Linux-VPS'en (primair + automatische failover).
 - **Onderdelen:**
-  1. **Switchboard Server** (strak getypeerd Python 3.12 + Django): apparaat claimen met korte code, Kringen aanmaken/koppelen, peer-lijsten berekenen per kastje.
-  2. **STUN + UDP Hole Punching** in de client voor directe 0 ms internetverbindingen tussen thuisrouters.
-  3. **Blinde Poort-443 Relay** (UDP `443` + uitgaande TCP/TLS `443` met `TCP_NODELAY`) voor automatische fallback op Eduroam en 4G CGNAT.
+  1. **Lichtgewicht Switchboard Daemon + Webbeheer:** Kringen beheren, publiek `WAN IP:poort` ontdekken op dezelfde UDP-socket en peer-lijsten per kastje verstrekken.
+  2. **Simultaneous UDP Hole Punching** voor directe 0 ms verbindingen tussen thuisrouters (KPN/Ziggo/Odido).
+  3. **Blinde Poort-443 Relay** (UDP `443` + uitgaande TCP/TLS `443` via ingebouwde Windows SChannel / ESP-IDF `esp-tls` / Nginx TLS) voor automatische fallback op Eduroam en 4G CGNAT.
 - **Oplevertest Fase 5:** Eén kastje thuis achter consumenten-NAT en één node achter **Eduroam** (of 4G hotspot) vinden elkaar automatisch op basis van hun Kring-code en voeren een vertragingsarm gesprek.
 
 ### Fase 6 — Acoustic Echo Cancellation (AEC) & Handsfree Optie

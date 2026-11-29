@@ -49,6 +49,7 @@ Het vak van de ICT'er verschuift fundamenteel: **het intypen van regels code is 
 | **Doelhardware (3 Targets)** | **1. ESP32 / ESP32-S3** (8 MB PSRAM, I2S mics + DAC, `MCP23017` knoppen/LEDs)<br>**2. Linux Native** (`x86_64` PC/server, `aarch64` Raspberry Pi & NVIDIA Jetson)<br>**3. Windows 11 Native** (standalone `< 500 KB` `uhura.exe` op WASAPI + Winsock2 + Win32 GUI/Tray, zie [docs/DESIGN_WINDOWS_CLIENT.md](./docs/DESIGN_WINDOWS_CLIENT.md)) |
 | **Audioprofiel** | **Opus** (`48 kHz` mono, `10 ms` frames = `480` samples/pakket), inclusief in-band **FEC** en **Packet Loss Concealment (PLC)** |
 | **Geheugenmodel** | **0 dynamische allocaties (`malloc`/`free`)** — zelfs `libopus` draait op statisch uitgelijnde buffers (~290 KB totaal) |
+| **Externe Dependencies** | **Alleen `libopus`** (plus straks 2 losse C-bestanden van *Monocypher* ~15 KB voor v2 encryptie — **0 zware frameworks of OpenSSL**) |
 | **Codeerstandaard** | Strikte **C23** (`-Wall -Wextra -Werror -Wpedantic -Wconversion -Wvla`), expliciet `_Owned` / `_Loaned` eigenaarschap, Strong Types, Parameter Object Pattern en **0 globale variabelen** |
 
 ---
@@ -156,6 +157,7 @@ Zet het volume bewust laag (`--volume 10` avondstand) en geef **uitsluitend** po
 │   ├── DESIGN.md                    # Systeem-, 'UHUR'-protocol- & type-ontwerp (Fase 1)
 │   ├── DESIGN_CARE_LISTEN.md        # Ontwerp & beveiliging 30s "Roep & Luister" welzijnscheck
 │   ├── DESIGN_WINDOWS_CLIENT.md     # Architectuur standalone Windows 11 client (uhura.exe)
+│   ├── DESIGN_SECURITY_AND_DISCOVERY.md # 'UHUR' v2 Zero-Magic crypto, DoS-trechter & Kringen
 │   ├── HANDLEIDING_VOOR_ZUS.md      # Korte niet-technische gebruikersgids voor Windows
 │   ├── REQUIREMENTS_AND_ROADMAP.md  # Architectuurbesluiten, Kringen, Eduroam & ESP32-plan
 │   └── PROJECT_LOG_BLOG_NOTES.md    # Verhaallijnen & ontwerpafwegingen (hexnut.net / Elektor)
@@ -183,6 +185,6 @@ Zie [docs/REQUIREMENTS_AND_ROADMAP.md](./docs/REQUIREMENTS_AND_ROADMAP.md) voor 
 - [x] **Fase 2a — Native Windows 11 Client (`uhura.exe`):** Losse standalone Windows GUI-executable (~800 KB incl. `libopus`, `0` externe DLL's) met vasthoud-knoppen, LED-status, `uhura.txt` configuratie en familie-handleiding ([docs/DESIGN_WINDOWS_CLIENT.md](./docs/DESIGN_WINDOWS_CLIENT.md)).
 - [ ] **Fase 2b — ESP32 Hardware Bring-up:** `platform/esp32/` (8 MB PSRAM, I2S mic/DAC, `MCP23017` knoppen & LEDs).
 - [ ] **Fase 3 — 3-Slots Wi-Fi & Veilig Captive Portal (ESP32):** Eenvoudig eenmalig Wi-Fi instellen via telefoon en automatisch kiezen uit 3 onthouden netwerken.
-- [ ] **Fase 4 — `'UHUR'` v2 Crypto, `NodeId` & Roaming:** Eind-tot-eind encryptie (`X25519` + `ChaCha20-Poly1305`), losse knoppentoewijzing en naadloze IP-wissels.
-- [ ] **Fase 5 — Switchboard, "Kringen" & Eduroam-Fallback:** Webbeheer voor Kringen, automatische UDP Hole Punching én poort-443 TCP/TLS fallback voor restrictieve netwerken.
+- [ ] **Fase 4 — `'UHUR'` v2 Zero-Magic Crypto, `NodeId` & DoS-Trechter:** Per-datagram encryptie & QUIC-stijl header-maskering via *Monocypher* (~84 bytes/pakket, 100% packet-loss bestendig, onherkenbaar voor DPI-firewalls en 0 grote libraries — zie [docs/DESIGN_SECURITY_AND_DISCOVERY.md](./docs/DESIGN_SECURITY_AND_DISCOVERY.md)).
+- [ ] **Fase 5 — Dual-VPS Switchboard (Amsterdam), "Kringen" & Eduroam-Fallback:** Kring-autoconfiguratie (`kring = ...`), automatische UDP Hole Punching én poort-443 TCP/TLS fallback op twee redundante eigen VPS'en.
 - [ ] **Fase 6 — Acoustic Echo Cancellation (AEC):** Handsfree full-duplex optie achter de reeds voorbereide 10 ms DSP-poort.

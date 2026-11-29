@@ -132,3 +132,22 @@ Hoe ga je als zelfstandige embedded/C-ontwikkelaar om met Windows Defender en Co
    - Sinds juni 2023 mogen certificaatuitgevers geen simpele `.pfx`-bestandjes meer verkopen; commerciële certificaten vereisen een fysieke FIPS USB-token of cloud-HSM van honderden euro's.
    - Ook "gratis" open-source signing is minder simpel dan het klinkt: wie naar `signpath.io` gaat komt op de zakelijke verkooppagina (*"Book a Demo"*), en zelfs de aparte non-profit tak (**`signpath.org`**, *SignPath Foundation*) vereist een openbare release-historie, handmatige commissie-keuring, verplichte opbouw vanuit GitHub Actions (je kunt dus *niet* op je eigen pc signeren!) en zet *"SignPath Foundation"* als uitgever op je app.
    - **Wat wél simpel en gratis werkt voor kleine verspreiding:** mocht een nieuwe release ooit toch een valse `!ml`-melding geven, dien die `.exe` dan éénmalig in via Microsofts gratis ontwikkelaarsportaal (*Microsoft Security Intelligence File Submission* → kies *Software developer*). Binnen enkele uren staat de SHA-256 hash wereldwijd op de witte lijst van Windows Defender. De ontvanger krijgt dan hooguit bij de allereerste keer het standaard blauwe Windows SmartScreen-schermpje (*"Meer informatie" → "Toch uitvoeren"*), zonder dat er ooit iets aan de virusscanner veranderd hoeft te worden.
+
+---
+
+## Aflevering / Thema 7: Onzichtbare 84-Byte Beveiliging — Bestand tegen Packet Loss, DPI-Firewalls én DoS (Zonder OpenSSL!)
+
+Wanneer de intercom buiten het thuisnetwerk over het open internet (en door strenge universiteitsnetwerken zoals **Eduroam**) gaat praten, duiken drie klassieke netwerkvragen op:
+1. *Kunnen firewalls ons verkeer makkelijk blokkeren op basis van de vaste `'UHUR'`-header?*
+2. *Kan een aanvaller onze 240 MHz ESP32 of server platleggen met nagemaakte pakketjes die de Opus-decoder overbelasten?*
+3. *Raakt de versleuteling niet uit de pas (desynchronisatie) zodra er op Wi-Fi UDP-pakketjes wegvallen?*
+
+### Waarom zelfs WireGuard en Tailscale door firewalls worden herkend
+Standaard WireGuard zet vooraan élk datapakket de vaste 4 bytes `04 00 00 00`, en Tailscale's hole-punch protocol (*DISCO*) begint elk pakket zelfs met de 6 vaste bytes `"TS💬"`. Moderne *Deep Packet Inspection (DPI)* firewalls blokkeren dat met één filterregel.
+
+### De oplossing in `'UHUR'` v2 (met nul zware libraries!)
+In plaats van een kolossale bibliotheek als OpenSSL mee te slepen, voegen we straks slechts **twee losse C-bestandjes van Monocypher (~15 KB, `0` `malloc`)** toe aan `src/core/`:
+- **Geen desync bij Packet Loss (Per-Datagram AEAD):** Elk los UDP-pakketje (~60 bytes in v1 → ~84 bytes in v2) draagt zijn eigen versleutelings-IV en `16-byte Poly1305` authenticatie-tag bij zich. Al vallen er 500 pakketten op rij weg op slecht Wi-Fi, het eerstvolgende pakket dat aankomt wordt op zichzelf in één keer foutloos ontsleuteld.
+- **QUIC-stijl *Header Protection* ("Zero-Magic"):** De eerste bytes (inclusief pakketnummer) worden per pakket gemaskeerd met een hash van de steeds wisselende `Poly1305`-tag achteraan het pakket. Voor Wireshark en elke firewall zijn alle 84 bytes van kop tot staart pure willekeurige ruis zonder één herkenbaar patroon.
+- **DoS-Trechter vóór `libopus`:** Elk binnenkomend pakket doorloopt eerst lengte-, slot- en anti-replay-checks (~20 CPU-instructies) en de ultrasnelle `Poly1305`-controle (~400 cycles ≈ 0,1 µs). Eén fout bitje = direct weggooien. De kostbare `libopus`-decoder ziet dus **nooit** één byte van een vreemde.
+- **Nul TLS-bloat voor Eduroam:** Zelfs voor de TCP/TLS-443 fallback gebruiken we wat het platform al in huis heeft (Windows `SChannel` in System32, ESP-IDF `esp-tls` in ROM/SDK, en Nginx/Caddy voor een kale C-daemon op twee redundante eigen VPS'en in Amsterdam). Bouwtijd van het hele project blijft ~2 seconden!
