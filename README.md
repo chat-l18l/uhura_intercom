@@ -60,14 +60,17 @@ Het vak van de ICT'er verschuift fundamenteel: **het intypen van regels code is 
 Dit project gebruikt [Pixi](https://pixi.sh) zodat de volledige C23-toolchain (`cmake`, `ninja`, `c-compiler`, `libopus`, `alsa-lib`) op zowel `linux-64` (`x86_64`) als `linux-aarch64` (Raspberry Pi / Jetson) met één commando identiek werkt:
 
 ```bash
-# Configureer, compileer (onder strikte -Werror vlaggen) en draai alle 9 Linux unit-tests:
+# Configureer, compileer (server + client + strikte -Werror) en draai alle 11 unit-tests:
 pixi run test
 
 # Cross-compileer vanuit Linux/WSL een losse standalone Windows 11 executable (./build-win/uhura.exe):
 pixi run build-win
 ```
 
-De Linux-binary staat daarna in `./build/uhura`, en de statische Windows 11 GUI-executable (zonder losse `.dll`'s!) in `./build-win/uhura.exe` (zie [docs/HANDLEIDING_VOOR_ZUS.md](./docs/HANDLEIDING_VOOR_ZUS.md) en [uhura.txt.example](./uhura.txt.example)).
+Hierna staan drie kant-en-klare binaries klaar:
+- `./build/uhura` — Linux Intercom client (ALSA + Off-Grid LAN + WAN Switchboard).
+- `./build/uhura-switchboard` — Pure C23 `epoll` Switchboard-server voor de Amsterdamse VPS'en (linkt **uitsluitend `libc.so.6`**, `0` extra pakketten nodig op Ubuntu/Debian!).
+- `./build-win/uhura.exe` — Standalone Windows 11 GUI-intercom zonder losse `.dll`'s (zie [docs/HANDLEIDING_VOOR_ZUS.md](./docs/HANDLEIDING_VOOR_ZUS.md) en [uhura.txt.example](./uhura.txt.example)).
 
 ---
 
@@ -119,27 +122,31 @@ Dankzij **Off-Grid Multi-NIC LAN Discovery (`UDP 4710`)** en **`'UHUR'` v2 Encry
 ├── AGENTS.md                        # Strikte embedded C-regels & Design-First werkwijze
 ├── cmake/
 │   └── mingw-w64-x86_64.cmake       # Toolchain voor statische Windows 11 cross-compile
+├── deploy/
+│   ├── allowed_kringen.conf.example # Voorbeeld Zero-Knowledge Kring-tokens voor VPS
+│   └── uhura-switchboard.service    # Geharde systemd-service voor Ubuntu/Debian VPS
 ├── docs/
 │   ├── DESIGN.md                    # Systeem-, 'UHUR'-protocol- & type-ontwerp (Fase 1)
 │   ├── DESIGN_CARE_LISTEN.md        # Ontwerp & beveiliging 30s "Roep & Luister" welzijnscheck
 │   ├── DESIGN_WINDOWS_CLIENT.md     # Architectuur standalone Windows 11 client (uhura.exe)
 │   ├── DESIGN_SECURITY_AND_DISCOVERY.md # 'UHUR' v2 Zero-Magic crypto, DoS-trechter & Kringen
 │   ├── HANDLEIDING_VOOR_ZUS.md      # Korte niet-technische gebruikersgids voor Windows
-│   ├── REQUIREMENTS_AND_ROADMAP.md  # Architectuurbesluiten, Kringen, Eduroam & ESP32-plan
+│   ├── REQUIREMENTS_AND_ROADMAP.md  # Architectuurbesluiten, Kringen, Android & ESP32-plan
 │   └── PROJECT_LOG_BLOG_NOTES.md    # Verhaallijnen & ontwerpafwegingen (hexnut.net / Elektor)
 ├── pixi.toml                        # Multi-arch + MinGW-w64 cross-compile dependencies
-├── CMakeLists.txt                   # Strikte C23 build & CTest configuratie (Linux & Windows)
+├── CMakeLists.txt                   # Strikte C23 build & CTest configuratie (Server & Clients)
 ├── uhura.txt.example                # Voorbeeld dubbelklik-configuratie naast uhura.exe
 ├── include/
 │   ├── core/                        # 100% OS-vrije headers, Strong Types, _Owned & _Loaned
 │   └── platform/                    # Smalle Linux & Win32 HAL-interfaces
 ├── src/
-│   ├── core/                        # Pure protocol-, crypto-, DSP-, Opus- & mixer-logica
+│   ├── core/                        # Pure protocol-, Switchboard-, crypto-, DSP- & Opus-kern
 │   │   └── crypto/                  # Monocypher 4.0.2 (X25519, XChaCha20-Poly1305, BLAKE2b)
 │   └── platform/
-│       ├── linux/                   # Linux Multi-NIC LAN Discovery, UDP, ALSA & terminal-UI
-│       └── win32/                   # Windows 11 Multi-NIC LAN Discovery, Winsock2, WinMM & GUI
-└── tests/                           # 9 deterministische unit-testsuites (Linux én Windows)
+│       ├── linux/                   # Linux Multi-NIC LAN, WAN Switchboard, ALSA & CLI
+│       ├── linux_server/            # Pure C23 epoll Switchboard-server (uhura-switchboard)
+│       └── win32/                   # Windows 11 Multi-NIC LAN, WAN Switchboard, WinMM & GUI
+└── tests/                           # 11 deterministische unit-testsuites (Linux én Windows)
 ```
 
 ---
@@ -149,9 +156,10 @@ Dankzij **Off-Grid Multi-NIC LAN Discovery (`UDP 4710`)** en **`'UHUR'` v2 Encry
 Zie [docs/REQUIREMENTS_AND_ROADMAP.md](./docs/REQUIREMENTS_AND_ROADMAP.md) voor de volledige onderbouwing per fase:
 
 - [x] **Fase 1 — Pure C23 Kern, "Roep & 30s Luisteren" & Linux Intercom:** Zero-`malloc` Opus 48 kHz / 10 ms, `'UHUR'` protocol met `ChallengeNonce`, Far-Field AGC + noodvolume-override en Linux ALSA/UDP app.
-- [x] **Fase 2a — Native Windows 11 Client (`uhura.exe`):** Losse standalone Windows GUI-executable (`~911 KB` incl. `libopus` + *Monocypher*, `0` externe DLL's, on-demand microfoonopening) met `[Kopieer Code]` knop en familie-handleiding ([docs/DESIGN_WINDOWS_CLIENT.md](./docs/DESIGN_WINDOWS_CLIENT.md)).
-- [x] **Fase 4 — `'UHUR'` v2 Zero-Magic Crypto, `NodeId`, Off-Grid LAN Discovery & DoS-Trechter:** Per-datagram `XChaCha20-Poly1305` + QUIC-stijl `BLAKE2b` header-maskering (~84B pakketten, 100% packet-loss bestendig), 64-bit anti-replay met NTP-loze `BootSessionSalt` en Multi-NIC `108B` `LAN_BEACON` op UDP `4710` (`9/9` unit-tests groen op Linux & Windows 11 — zie [docs/DESIGN_SECURITY_AND_DISCOVERY.md](./docs/DESIGN_SECURITY_AND_DISCOVERY.md)).
-- [ ] **Fase 2b — ESP32 Hardware Bring-up *(Nu aan de beurt!)*:** `platform/esp32/` (8 MB PSRAM, I2S mic/DAC, `MCP23017` knoppen & LEDs) zodat alle 3 de targets samen op het LAN praten.
-- [ ] **Fase 3 — 3-Slots Wi-Fi & Veilig Captive Portal (ESP32):** Eenvoudig eenmalig Wi-Fi + Kring instellen via telefoon en automatisch kiezen uit 3 onthouden netwerken.
-- [ ] **Fase 5 — Dual-VPS Switchboard (Amsterdam), WAN Hole-Punching & Eduroam-Fallback:** Automatische UDP Hole Punching over internet én poort-443 TCP/TLS fallback op twee redundante eigen VPS'en in Amsterdam.
+- [x] **Fase 2a — Native Windows 11 Client (`uhura.exe`):** Losse standalone Windows GUI-executable (`~911 KB` incl. `libopus` + *Monocypher*, `0` externe DLL's, on-demand microfoonopening) met `[Kopieer Code]` knop en live `LAN`/`Direct`/`Relay` pad-indicatie.
+- [x] **Fase 4 — `'UHUR'` v2 Zero-Magic Crypto, `NodeId`, Off-Grid LAN Discovery & DoS-Trechter:** Per-datagram `XChaCha20-Poly1305` + QUIC-stijl `BLAKE2b` header-maskering (~84B pakketten, 100% packet-loss bestendig), 64-bit anti-replay met NTP-loze `BootSessionSalt` en Multi-NIC `108B` `LAN_BEACON` op UDP `4710`.
+- [x] **Fase 5 — Dual-VPS Switchboard (`uhura-switchboard`), WAN Hole-Punching & Blinde Relay:** Pure C23 `epoll` server voor Ubuntu/Debian (`libc.so.6`-only, Zero-Knowledge `SbAuthTokenHex`, stateless cookie anti-amplificatie, `SIGHUP` hot-reload, `/run/uhura/status.json`) + automatische 3-traps client-padkeuze (*LAN → Direct WAN Hole-Punch → Relay*) en Dual-VPS failover (`11/11` unit-tests groen).
+- [ ] **Fase 2b — ESP32 Hardware Bring-up *(Volgende hardware-stap)*:** `platform/esp32/` (8 MB PSRAM, I2S mic/DAC, `MCP23017` knoppen & LEDs).
+- [ ] **Fase 2c — Native Android Client (`uhura.apk` via NDK C23 + `AAudio`):** Slanke ~1,5 MB Android-app op exact dezelfde `src/core/` (standaard 0%-batterij oproep-modus + optionele Foreground-Service standby voor aan de lader, zonder Firebase).
+- [ ] **Fase 3 — 3-Slots Wi-Fi, Captive Portal (ESP32), Django Dashboard & TCP-443 Eduroam Tunnel:** Webbeheer bovenop `/run/uhura/status.json` & `allowed_kringen.conf`, plus Nginx/Caddy `/tunnel` fallback.
 - [ ] **Fase 6 — Acoustic Echo Cancellation (AEC):** Handsfree full-duplex optie achter de reeds voorbereide 10 ms DSP-poort.

@@ -5,6 +5,7 @@
 #include "core/intercom_core.h"
 #include "core/lan_beacon.h"
 #include "core/spsc_pcm_ring.h"
+#include "core/switchboard_client.h"
 #include "core/types.h"
 
 #include <winsock2.h>
@@ -123,6 +124,24 @@ NODISCARD WinHalError WinUdpTransport_recv_next(
     StationId *out_hinted_sender
 );
 
+NODISCARD WinHalError WinUdpTransport_resolve_server_spec(
+    const char *host_port_spec,
+    SbUdpEndpoint *out_endpoint
+);
+
+NODISCARD WinHalError WinUdpTransport_send_to_endpoint(
+    const WinUdpTransport_Owned *ctx,
+    SbUdpEndpoint destination,
+    ByteSlice_Loaned datagram
+);
+
+NODISCARD WinHalError WinUdpTransport_recv_any(
+    const WinUdpTransport_Owned *ctx,
+    SbWirePacket_Owned *out_pkt,
+    SbUdpEndpoint *out_source,
+    StationId *out_hinted_sender
+);
+
 /* -------------------------------------------------------------------------
  * 1b. Zero-Malloc Multi-NIC Off-Grid LAN Discovery (UDP Port 4710)
  * ------------------------------------------------------------------------- */
@@ -160,6 +179,7 @@ void WinLanDiscovery_poll_rx(
     WinLanDiscoveryBeaconParams local_info,
     IntercomCore_Owned * restrict core,
     WinUdpTransport_Owned * restrict audio_udp,
+    SwitchboardClient_Owned * restrict opt_sb_client,
     MonotonicTimeUs now
 );
 

@@ -11,6 +11,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
 option(UHURA_BUILD_APP "Build the platform intercom executable" ON)
+option(UHURA_BUILD_SERVER "Build the Linux epoll Switchboard daemon" ON)
 option(UHURA_BUILD_TESTS "Build deterministic core unit tests" ON)
 
 # Strict NASA Power of 10 / Embedded C23 compiler warnings
@@ -33,32 +34,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 # ---------------------------------------------------------------------------
-# Opus Codec Dependency:
-# - Native Linux: fast system/Pixi libopus via pkg-config
-# - Windows Cross-Compile: static zero-DLL libopus built from official source
-# ---------------------------------------------------------------------------
-if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
-    include(FetchContent)
-    set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
-    set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
-    set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
-    set(OPUS_FORTIFY_SOURCE OFF CACHE BOOL "" FORCE)
-    set(OPUS_STACK_PROTECTOR OFF CACHE BOOL "" FORCE)
-    FetchContent_Declare(
-        opus_static
-        URL https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    )
-    FetchContent_MakeAvailable(opus_static)
-    set(UHURA_OPUS_TARGET Opus::opus)
-else()
-    find_package(PkgConfig REQUIRED)
-    pkg_check_modules(OPUS REQUIRED IMPORTED_TARGET opus)
-    set(UHURA_OPUS_TARGET PkgConfig::OPUS)
-endif()
-
-# ---------------------------------------------------------------------------
-# Pure Platform-Independent Core Library (0 OS / socket / audio-driver headers)
+# Pure Protocol, Crypto & Switchboard Core (0 external libs — powers VPS server!)
 # ---------------------------------------------------------------------------
 add_library(uhura_monocypher STATIC
     src/core/crypto/monocypher.c
@@ -68,37 +44,77 @@ target_include_directories(uhura_monocypher
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/crypto
 )
 
-add_library(uhura_core STATIC
+add_library(uhura_proto_core STATIC
     src/core/types.c
-    src/core/audio_dsp.c
     src/core/crypto_identity.c
     src/core/lan_beacon.c
+    src/core/switchboard_proto.c
+    src/core/switchboard_engine.c
     src/core/wire_proto.c
     src/core/wire_crypto.c
-    src/core/spsc_pcm_ring.c
-    src/core/opus_codec.c
-    src/core/jitter_buffer.c
-    src/core/duplex_gate.c
-    src/core/intercom_core.c
 )
-
-target_include_directories(uhura_core
+target_include_directories(uhura_proto_core
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-
-if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
-    # Provide <opus.h> include path matching pkg-config opus layout
-    target_include_directories(uhura_core SYSTEM PUBLIC ${opus_static_SOURCE_DIR}/include)
-endif()
-
-target_link_libraries(uhura_core
-    PUBLIC
-        ${UHURA_OPUS_TARGET}
+target_link_libraries(uhura_proto_core
     PRIVATE
         uhura_monocypher
         uhura_strict_warnings
 )
+
+# ---------------------------------------------------------------------------
+# Audio & Opus Intercom Core (only required when building clients or tests)
+# ---------------------------------------------------------------------------
+if(UHURA_BUILD_APP OR UHURA_BUILD_TESTS)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+        include(FetchContent)
+        set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+        set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+        set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+        set(OPUS_FORTIFY_SOURCE OFF CACHE BOOL "" FORCE)
+        set(OPUS_STACK_PROTECTOR OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(
+            opus_static
+            URL https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        )
+        FetchContent_MakeAvailable(opus_static)
+        set(UHURA_OPUS_TARGET Opus::opus)
+    else()
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(OPUS REQUIRED IMPORTED_TARGET opus)
+        set(UHURA_OPUS_TARGET PkgConfig::OPUS)
+    endif()
+
+    add_library(uhura_core STATIC
+        src/core/audio_dsp.c
+        src/core/spsc_pcm_ring.c
+        src/core/opus_codec.c
+        src/core/jitter_buffer.c
+        src/core/duplex_gate.c
+        src/core/intercom_core.c
+        src/core/switchboard_client.c
+    )
+
+    target_include_directories(uhura_core
+        PUBLIC
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+
+    if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+        target_include_directories(uhura_core SYSTEM PUBLIC ${opus_static_SOURCE_DIR}/include)
+    endif()
+
+    target_link_libraries(uhura_core
+        PUBLIC
+            uhura_proto_core
+            ${UHURA_OPUS_TARGET}
+        PRIVATE
+            uhura_monocypher
+            uhura_strict_warnings
+    )
+endif()
 
 # ---------------------------------------------------------------------------
 # Platform 1: Thin Linux Adapter & CLI Executable (ALSA + POSIX UDP)
@@ -130,6 +146,32 @@ if(UHURA_BUILD_APP AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
             uhura_core
             PkgConfig::ALSA
             Threads::Threads
+            uhura_strict_warnings
+    )
+endif()
+
+# ---------------------------------------------------------------------------
+# Platform 1b: Headless Linux Switchboard Server (epoll + timerfd + signalfd)
+# Zero ALSA / pthread / OpenSSL dependencies — builds cleanly on bare VPS!
+# ---------------------------------------------------------------------------
+if(UHURA_BUILD_SERVER AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(uhura-switchboard
+        src/platform/linux_server/main_switchboard.c
+    )
+
+    target_compile_definitions(uhura-switchboard PRIVATE
+        _POSIX_C_SOURCE=200809L
+        _DEFAULT_SOURCE
+    )
+
+    target_include_directories(uhura-switchboard
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+
+    target_link_libraries(uhura-switchboard
+        PRIVATE
+            uhura_proto_core
             uhura_strict_warnings
     )
 endif()
@@ -196,8 +238,10 @@ if(UHURA_BUILD_TESTS)
 
     uhura_add_test(test_wire_proto        tests/test_wire_proto.c)
     uhura_add_test(test_crypto_beacon     tests/test_crypto_beacon.c)
-    uhura_add_test(test_wire_crypto       tests/test_wire_crypto.c)
-    uhura_add_test(test_spsc_pcm_ring     tests/test_spsc_pcm_ring.c)
+    uhura_add_test(test_wire_crypto        tests/test_wire_crypto.c)
+    uhura_add_test(test_switchboard        tests/test_switchboard.c)
+    uhura_add_test(test_switchboard_client tests/test_switchboard_client.c)
+    uhura_add_test(test_spsc_pcm_ring      tests/test_spsc_pcm_ring.c)
     uhura_add_test(test_jitter_buffer     tests/test_jitter_buffer.c)
     uhura_add_test(test_opus_codec        tests/test_opus_codec.c)
     uhura_add_test(test_audio_dsp         tests/test_audio_dsp.c)

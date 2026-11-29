@@ -25,12 +25,13 @@ enum {
 };
 
 typedef struct {
-    IntercomCore_Owned core;
-    UdpTransport_Owned udp;
-    LanDiscovery_Owned discovery;
-    KringKeyring_Owned keyring;
-    AudioHal_Owned     audio;
-    CliControl_Owned   cli;
+    IntercomCore_Owned      core;
+    UdpTransport_Owned      udp;
+    LanDiscovery_Owned      discovery;
+    SwitchboardClient_Owned sb_client;
+    KringKeyring_Owned      keyring;
+    AudioHal_Owned          audio;
+    CliControl_Owned        cli;
     FileDesc           timer_fd;
     FileDesc           signal_fd;
     NodeId             local_node_id;
@@ -167,14 +168,16 @@ static bool apply_allow_listen_arg(AppRuntime_Owned *app, const char *list_str) 
 static void print_usage(const char *prog) {
     (void)fprintf(
         stderr,
-        "Gebruik (Zero-Config Off-Grid LAN Discovery + 'UHUR' v2 Encryptie):\n"
-        "  %s [--name <Naam>] [--kring <KringNaam>] [--allow-listen <NodeCode,...>]\n"
-        "     [--port <AudioPoort>] [--keyfile <Pad>] [--volume <0..100>]\n"
-        "     [--capture-dev <ALSA>] [--playback-dev <ALSA>] [--no-chime] [--no-audio]\n\n"
-        "Voorbeeld (gewoon starten op hetzelfde Wi-Fi / LAN — geen IP-adressen nodig!):\n"
+        "Gebruik (Off-Grid LAN Discovery + Optioneel WAN Switchboard + 'UHUR' v2):\n"
+        "  %s [--name <Naam>] [--kring <KringNaam>] [--server <HostOfIP[:Poort],...>]\n"
+        "     [--allow-listen <NodeCode,...>] [--port <AudioPoort>] [--keyfile <Pad>]\n"
+        "     [--volume <0..100>] [--capture-dev <ALSA>] [--playback-dev <ALSA>]\n"
+        "     [--no-chime] [--no-audio]\n\n"
+        "Voorbeeld 1 (100%% Off-Grid op hetzelfde Wi-Fi / LAN — geen IP's of server nodig):\n"
         "  %s --name Linux-Zolder --kring thuis\n\n"
-        "Voorbeeld (kastje bij Moeder geeft Edwin's NodeCode recht op 30s Welzijns-Luisteren):\n"
-        "  %s --name Ma-Woonkamer --kring thuis --allow-listen A7F3-91C0-4B2E-1108\n",
+        "Voorbeeld 2 (Overal over Internet via Amsterdam Dual-VPS Switchboard):\n"
+        "  %s --name Linux-Zolder --kring gezin-oetelaar \\\n"
+        "     --server uhura1.hexnut.net:4711,uhura2.hexnut.net:4711\n",
         prog,
         prog,
         prog
@@ -223,16 +226,94 @@ static LanDiscoveryBeaconParams make_beacon_params(const AppRuntime_Owned *app) 
     };
 }
 
-static void drain_tx_outbox(AppRuntime_Owned *app) {
+static SbClientNoncePair draw_sb_nonce_pair(void) {
+    SbClientNoncePair pair = {0};
+    (void)LinuxCryptoHal_random_nonce24(&pair.card_nonce);
+    (void)LinuxCryptoHal_random_nonce24(&pair.outer_nonce);
+    return pair;
+}
+
+static bool add_server_list_str(AppRuntime_Owned *app, const char *list_str) {
+    const char *p = list_str;
+    for (size_t guard = 0U; (guard < 4U) && (p != NULL) && (*p != '\0'); ++guard) {
+        while ((*p != '\0') && (isspace((unsigned char)*p) || (*p == ',') || (*p == ';'))) {
+            ++p;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        const char *tok = p;
+        while ((*p != '\0') && (*p != ',') && (*p != ';')) {
+            ++p;
+        }
+        size_t tlen = (size_t)(p - tok);
+        while ((tlen > 0U) && isspace((unsigned char)tok[tlen - 1U])) {
+            --tlen;
+        }
+        if ((tlen == 0U) || (tlen >= 120U)) {
+            continue;
+        }
+        char spec[128];
+        memcpy(spec, tok, tlen);
+        spec[tlen] = '\0';
+
+        SbUdpEndpoint resolved = {0};
+        if (UdpTransport_resolve_server_spec(spec, &resolved) != HAL_OK) {
+            return false;
+        }
+        (void)SwitchboardClient_add_server(&app->sb_client, resolved);
+    }
+    return true;
+}
+
+static void drain_tx_outbox(AppRuntime_Owned *app, MonotonicTimeUs now) {
+    SbClientTxDatagram_Owned ctrl_tx = {0};
+    for (size_t cg = 0U; cg < (size_t)UHURA_SB_CLIENT_OUTBOX_CAP; ++cg) {
+        if (SwitchboardClient_pop_ctrl_tx_move(&app->sb_client, &ctrl_tx) != SB_CLI_OK) {
+            break;
+        }
+        (void)UdpTransport_send_to_endpoint(
+            &app->udp,
+            ctrl_tx.destination,
+            SbWirePacket_loan(&ctrl_tx.packet)
+        );
+    }
+
     TxEnvelope_Owned env = {0};
     for (size_t guard = 0U; guard < (size_t)UHURA_TX_OUTBOX_CAPACITY; ++guard) {
         if (IntercomCore_pop_tx_move(&app->core, &env) != CORE_OK) {
             break;
         }
-        (void)UdpTransport_send_fanout(&app->udp, (UdpFanoutSendParams){
-            .recipients = env.recipients,
-            .datagram   = WireDatagram_loan(&env.datagram)
-        });
+
+        for (uint8_t id = 1U; id <= (uint8_t)UHURA_MAX_PEERS; ++id) {
+            const StationId slot = { .id = id };
+            if (!TargetPeerMask_contains(env.recipients, slot)) {
+                continue;
+            }
+
+            SbClientRoutedPacket_Owned routed = {0};
+            if (SwitchboardClient_route_v2_tx(
+                    &app->sb_client,
+                    (SbClientRouteTxParams){
+                        .recipient_slot = slot,
+                        .packet_kind    = env.kind,
+                        .v2_datagram    = WireDatagram_loan(&env.datagram),
+                        .now            = now
+                    },
+                    &routed
+                ) == SB_CLI_OK) {
+                (void)UdpTransport_send_to_endpoint(
+                    &app->udp,
+                    routed.destination,
+                    SbWirePacket_loan(&routed.wire_packet)
+                );
+            } else {
+                (void)UdpTransport_send_fanout(&app->udp, (UdpFanoutSendParams){
+                    .recipients = TargetPeerMask_from_station(slot),
+                    .datagram   = WireDatagram_loan(&env.datagram)
+                });
+            }
+        }
     }
 }
 
@@ -339,8 +420,9 @@ int main(int argc, char **argv) {
             chime_mode = CHIME_DISABLED;
         } else if (strcmp(argv[i], "--no-audio") == 0) {
             aud_mode = AUDIO_MODE_SYNTH_NO_HW;
-        } else if ((strcmp(argv[i], "--allow-listen") == 0) && ((i + 1) < argc)) {
-            ++i; /* Applied after IntercomCore_init */
+        } else if (((strcmp(argv[i], "--allow-listen") == 0) ||
+                    (strcmp(argv[i], "--server") == 0)) && ((i + 1) < argc)) {
+            ++i; /* Applied after IntercomCore / SwitchboardClient init */
         } else {
             (void)fprintf(stderr, "Onbekende optie: %s\n", argv[i]);
             print_usage(argv[0]);
@@ -366,6 +448,41 @@ int main(int argc, char **argv) {
     app.local_node_id   = loaded_kp.node_id;
     app.local_pubkey    = loaded_kp.public_key;
     app.local_node_code = CryptoIdentity_format_node_code(app.local_node_id);
+
+    SwitchboardClient_init(&app.sb_client, (SbClientInitParams){
+        .local_node_id   = app.local_node_id,
+        .local_pubkey    = app.local_pubkey,
+        .local_boot_salt = app.local_boot_salt,
+        .local_lan_hint  = { .ip = { .addr_be = 0U }, .port = app.bind_port },
+        .station_name    = app.local_name
+    });
+    for (int i = 1; i < argc; ++i) {
+        if ((strcmp(argv[i], "--kring") == 0) && ((i + 1) < argc)) {
+            const char *kr = argv[++i];
+            (void)SwitchboardClient_add_kring(
+                &app.sb_client,
+                (ByteSlice_Loaned){ .data = (const uint8_t *)kr, .len = strlen(kr) }
+            );
+        }
+    }
+    if (!any_kring_added) {
+        (void)SwitchboardClient_add_kring(
+            &app.sb_client,
+            (ByteSlice_Loaned){ .data = (const uint8_t *)"thuis", .len = 5U }
+        );
+    }
+    for (int i = 1; i < argc; ++i) {
+        if ((strcmp(argv[i], "--server") == 0) && ((i + 1) < argc)) {
+            const char *srv_spec = argv[++i];
+            if (!add_server_list_str(&app, srv_spec)) {
+                (void)fprintf(stderr, "Fout: kon --server '%s' niet resolven.\n", srv_spec);
+                NodeKeypair_wipe(&loaded_kp);
+                SwitchboardClient_wipe(&app.sb_client);
+                KringKeyring_wipe(&app.keyring);
+                return 1;
+            }
+        }
+    }
 
     if (IntercomCore_init(&app.core, (IntercomConfigParams){
             .local_station   = local_id,
@@ -464,11 +581,19 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    /* Fire immediate LAN Discovery beacon at t=0 so peers pair in < 100 ms! */
+    /* Fire immediate LAN Discovery beacon + Switchboard registration at t=0 */
     app.last_beacon_tx = monotonic_now_us();
     LanDiscovery_broadcast_beacons(&app.discovery, make_beacon_params(&app));
+    if (SwitchboardClient_has_servers(&app.sb_client)) {
+        SwitchboardClient_tick(&app.sb_client, (SbClientTickParams){
+            .nonces = draw_sb_nonce_pair(),
+            .now    = app.last_beacon_tx
+        });
+        drain_tx_outbox(&app, app.last_beacon_tx);
+    }
 
     uint32_t ui_tick_div = 0U;
+    uint32_t sb_tick_div = 0U;
     bool running         = true;
 
     while (running) {
@@ -504,29 +629,57 @@ int main(int argc, char **argv) {
                 make_beacon_params(&app),
                 &app.core,
                 &app.udp,
+                &app.sb_client,
                 now
             );
             ui_tick_div = 10U;
         }
 
-        /* 3. Incoming 'UHUR' v2 encrypted audio/control datagrams */
+        /* 3. Incoming Switchboard replies OR 'UHUR' v2 encrypted audio/control datagrams */
         if ((pfds[0].revents & POLLIN) != 0) {
             for (size_t rx_i = 0U; rx_i < 32U; ++rx_i) {
-                WireDatagram_Owned rx_dgram = {0};
-                StationId hinted_slot       = { .id = 0U };
-                const HalError rx_err = UdpTransport_recv_next(&app.udp, &rx_dgram, &hinted_slot);
+                SbWirePacket_Owned rx_pkt = {0};
+                SbUdpEndpoint rx_src      = {0};
+                StationId hinted_slot     = { .id = 0U };
+                const HalError rx_err = UdpTransport_recv_any(&app.udp, &rx_pkt, &rx_src, &hinted_slot);
                 if (rx_err == HAL_ERR_WOULD_BLOCK) {
                     break;
                 }
-                if ((rx_err == HAL_OK) && rx_dgram.is_valid) {
-                    IntercomCore_on_rx_datagram(&app.core, (IntercomRxDatagramParams){
-                        .raw_datagram  = WireDatagram_loan(&rx_dgram),
-                        .now           = now,
-                        .hinted_sender = hinted_slot
+                if ((rx_err != HAL_OK) || !rx_pkt.is_valid) {
+                    continue;
+                }
+
+                if (SwitchboardClient_has_servers(&app.sb_client)) {
+                    const bool consumed = SwitchboardClient_try_consume_control_rx(
+                        &app.sb_client,
+                        &app.core,
+                        (SbClientRxParams){
+                            .source_endpoint = rx_src,
+                            .raw_datagram    = SbWirePacket_loan(&rx_pkt),
+                            .reply_nonces    = draw_sb_nonce_pair(),
+                            .now             = now
+                        }
+                    );
+                    if (consumed) {
+                        continue;
+                    }
+                }
+
+                IntercomCore_on_rx_datagram(&app.core, (IntercomRxDatagramParams){
+                    .raw_datagram  = SbWirePacket_loan(&rx_pkt),
+                    .now           = now,
+                    .hinted_sender = hinted_slot
+                });
+
+                if (StationId_is_valid(app.core.last_rx_verified_sender)) {
+                    SwitchboardClient_note_verified_v2_rx(&app.sb_client, (SbClientVerifiedRxParams){
+                        .slot            = app.core.last_rx_verified_sender,
+                        .source_endpoint = rx_src,
+                        .now             = now
                     });
                 }
             }
-            drain_tx_outbox(&app);
+            drain_tx_outbox(&app, now);
         }
 
         /* 4. Interactive CLI commands */
@@ -542,7 +695,7 @@ int main(int argc, char **argv) {
                     .button    = app.ptt_state,
                     .call_kind = CALL_KIND_NORMAL_PTT
                 });
-                drain_tx_outbox(&app);
+                drain_tx_outbox(&app, now);
             } else if (cmd.kind == CLI_CMD_TOGGLE_CARE_PTT) {
                 if (app.ptt_state == PTT_PRESSED) {
                     app.ptt_state = PTT_RELEASED;
@@ -554,17 +707,17 @@ int main(int argc, char **argv) {
                     .button    = app.ptt_state,
                     .call_kind = app.ptt_call_kind
                 });
-                drain_tx_outbox(&app);
+                drain_tx_outbox(&app, now);
             } else if (cmd.kind == CLI_CMD_RELEASE_PTT) {
                 app.ptt_state = PTT_RELEASED;
                 IntercomCore_set_ptt_command(&app.core, (PttCommandParams){
                     .button    = PTT_RELEASED,
                     .call_kind = app.ptt_call_kind
                 });
-                drain_tx_outbox(&app);
+                drain_tx_outbox(&app, now);
             } else if (cmd.kind == CLI_CMD_ABORT_LISTEN) {
                 IntercomCore_abort_care_listen(&app.core);
-                drain_tx_outbox(&app);
+                drain_tx_outbox(&app, now);
             } else if (cmd.kind == CLI_CMD_VOL_DOWN) {
                 adjust_user_volume(&app, -10);
             } else if (cmd.kind == CLI_CMD_VOL_UP) {
@@ -615,13 +768,23 @@ int main(int argc, char **argv) {
                     (void)SpscPcmRing_push_move(&app.audio.playback_ring, &spk_frame);
                 }
 
-                drain_tx_outbox(&app);
+                drain_tx_outbox(&app, now);
             }
 
             if ((now.us >= app.last_beacon_tx.us) &&
                 ((now.us - app.last_beacon_tx.us) >= (uint64_t)UHURA_LAN_BEACON_INTERVAL_US)) {
                 app.last_beacon_tx = now;
                 LanDiscovery_broadcast_beacons(&app.discovery, make_beacon_params(&app));
+            }
+
+            sb_tick_div += 1U;
+            if ((sb_tick_div >= 50U) && SwitchboardClient_has_servers(&app.sb_client)) {
+                sb_tick_div = 0U;
+                SwitchboardClient_tick(&app.sb_client, (SbClientTickParams){
+                    .nonces = draw_sb_nonce_pair(),
+                    .now    = now
+                });
+                drain_tx_outbox(&app, now);
             }
 
             ui_tick_div += 1U;
@@ -643,7 +806,7 @@ int main(int argc, char **argv) {
             .button    = PTT_RELEASED,
             .call_kind = app.ptt_call_kind
         });
-        drain_tx_outbox(&app);
+        drain_tx_outbox(&app, monotonic_now_us());
     }
 
     if (app.timer_fd.fd >= 0) {
@@ -656,6 +819,7 @@ int main(int argc, char **argv) {
     AudioHal_stop_and_close(&app.audio);
     LanDiscovery_close(&app.discovery);
     UdpTransport_close(&app.udp);
+    SwitchboardClient_wipe(&app.sb_client);
     IntercomCore_wipe(&app.core);
     KringKeyring_wipe(&app.keyring);
     return 0;

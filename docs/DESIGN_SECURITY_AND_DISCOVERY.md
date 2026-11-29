@@ -1,6 +1,6 @@
 # Ontwerp: `'UHUR'` v2 Beveiliging, Zero-Magic Stealth, NAT-Traversal & Kringen
 
-**Status:** `'UHUR'` v2 AEAD, `NodeId`, Anti-Replay & Multi-NIC Off-Grid `LAN_BEACON` geïmplementeerd en geverifieerd op Linux & Windows 11 (`9/9` unit-testsuites); Amsterdam Switchboard volgt in Fase 5.  
+**Status:** Volledig geïmplementeerd & geverifieerd in C23 (`'UHUR'` v2 AEAD, Off-Grid `LAN_BEACON`, Zero-Knowledge `uhura-switchboard` `epoll` server én `SwitchboardClient` met Dual-VPS failover — `11/11` unit-testsuites groen op Linux & Windows 11).  
 **Kernvereiste:** Volledige eind-tot-eind encryptie, immuniteit tegen CPU-DoS en firewall-filtering (DPI), 100% bestand tegen pakketverlies, **zonder zware externe bibliotheken** (bouwtijd blijft ~2 seconden).
 
 ---

@@ -1,11 +1,15 @@
 # UHURA Intercom Configuratie (optioneel — plaats als 'uhura.txt' naast uhura.exe)
-# Geen IP-adressen of handmatige ID-nummers meer nodig!
+# Geen lokale IP-adressen of handmatige ID-nummers nodig!
 # Zonder uhura.txt start uhura.exe direct in kring 'thuis' op poort 4711.
 
-name = Zus - Schuur
+name = Zus - Laptop
 kring = thuis
 port = 4711
 volume = 80
+
+# Optioneel: Amsterdam Dual-VPS Switchboard voor verbinding buitenshuis (WAN / 4G):
+# (Laat uitgecommentarieerd voor 100% Off-Grid thuisgebruik)
+# server = uhura1.hexnut.net:4711, uhura2.hexnut.net:4711
 
 # Optioneel: lid zijn van een tweede kring (max 4 kringen tegelijk):
 # kring = schoonfamilie-7x3p

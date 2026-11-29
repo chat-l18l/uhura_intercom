@@ -156,6 +156,7 @@ static void restore_normal_capture_and_volume(IntercomCore_Owned *ctx) {
 
 static void outbox_push_move(
     TxOutbox_Owned * restrict outbox,
+    PacketKind kind,
     TargetPeerMask recipients,
     WireDatagram_Owned * restrict dgram
 ) {
@@ -175,6 +176,7 @@ static void outbox_push_move(
     }
 
     TxEnvelope_Owned *slot = &outbox->items[outbox->head];
+    slot->kind       = kind;
     slot->recipients = recipients;
     WireDatagram_move(&slot->datagram, dgram);
     slot->is_valid = true;
@@ -201,7 +203,7 @@ static void emit_tx_packet(IntercomCore_Owned *ctx, InternalTxParams tx) {
             .payload = tx.payload
         });
         if (err == WIRE_OK) {
-            outbox_push_move(&ctx->tx_outbox, tx.recipients, &dgram);
+            outbox_push_move(&ctx->tx_outbox, tx.kind, tx.recipients, &dgram);
         }
         return;
     }
@@ -234,7 +236,7 @@ static void emit_tx_packet(IntercomCore_Owned *ctx, InternalTxParams tx) {
             .payload          = tx.payload
         });
         if (cerr == WIRE_CRYPTO_OK) {
-            outbox_push_move(&ctx->tx_outbox, TargetPeerMask_from_station(slot), &sealed);
+            outbox_push_move(&ctx->tx_outbox, tx.kind, TargetPeerMask_from_station(slot), &sealed);
         }
     }
 }
@@ -1074,6 +1076,7 @@ void IntercomCore_on_rx_datagram(
 ) {
     assert(ctx != NULL);
     assert(ctx->is_initialized);
+    ctx->last_rx_verified_sender = (StationId){ .id = 0U };
 
     if (ctx->crypto_enabled) {
         /* Strict 'UHUR' v2 Zero-Magic mode: reject anything outside 44..300B or unencrypted */
@@ -1114,6 +1117,7 @@ void IntercomCore_on_rx_datagram(
             return;
         }
 
+        ctx->last_rx_verified_sender = matched_sender;
         process_verified_rx_packet(ctx, (VerifiedRxPacketParams){
             .sender  = matched_sender,
             .kind    = decrypted.kind,
@@ -1348,6 +1352,7 @@ NODISCARD CoreError IntercomCore_pop_tx_move(
     TxEnvelope_Owned *slot = &ctx->tx_outbox.items[ctx->tx_outbox.tail];
     assert(slot->is_valid);
 
+    out_tx->kind       = slot->kind;
     out_tx->recipients = slot->recipients;
     WireDatagram_move(&out_tx->datagram, &slot->datagram);
     out_tx->is_valid = true;

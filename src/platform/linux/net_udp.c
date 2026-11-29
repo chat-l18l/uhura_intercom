@@ -4,7 +4,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <net/if.h>
+#include <netdb.h>
 #include <netinet/ip.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -264,6 +266,158 @@ NODISCARD HalError UdpTransport_recv_next(
     return HAL_OK;
 }
 
+NODISCARD HalError UdpTransport_resolve_server_spec(
+    const char *host_port_spec,
+    SbUdpEndpoint *out_endpoint
+) {
+    assert(out_endpoint != NULL);
+    *out_endpoint = (SbUdpEndpoint){0};
+
+    if ((host_port_spec == NULL) || (host_port_spec[0] == '\0')) {
+        return HAL_ERR_INVALID_ADDRESS;
+    }
+
+    char host_buf[128];
+    memset(host_buf, 0, sizeof(host_buf));
+    uint16_t port_num = (uint16_t)UHURA_SB_DEFAULT_PORT;
+
+    const char *colon = strrchr(host_port_spec, ':');
+    if (colon != NULL) {
+        const size_t hlen = (size_t)(colon - host_port_spec);
+        if ((hlen == 0U) || (hlen >= sizeof(host_buf))) {
+            return HAL_ERR_INVALID_ADDRESS;
+        }
+        memcpy(host_buf, host_port_spec, hlen);
+        char *endp = NULL;
+        const unsigned long pv = strtoul(colon + 1, &endp, 10);
+        if ((endp == (colon + 1)) || (*endp != '\0') || (pv == 0UL) || (pv > 65535UL)) {
+            return HAL_ERR_INVALID_ADDRESS;
+        }
+        port_num = (uint16_t)pv;
+    } else {
+        const size_t hlen = strlen(host_port_spec);
+        if (hlen >= sizeof(host_buf)) {
+            return HAL_ERR_INVALID_ADDRESS;
+        }
+        memcpy(host_buf, host_port_spec, hlen);
+    }
+
+    struct in_addr addr4;
+    if (inet_pton(AF_INET, host_buf, &addr4) == 1) {
+        out_endpoint->ip.addr_be = ntohl(addr4.s_addr);
+        out_endpoint->port.port  = port_num;
+        return HAL_OK;
+    }
+
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family   = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+
+    struct addrinfo *res = NULL;
+    if ((getaddrinfo(host_buf, NULL, &hints, &res) != 0) || (res == NULL)) {
+        return HAL_ERR_INVALID_ADDRESS;
+    }
+
+    const struct sockaddr_in *sin4 = (const struct sockaddr_in *)res->ai_addr;
+    out_endpoint->ip.addr_be       = ntohl(sin4->sin_addr.s_addr);
+    out_endpoint->port.port        = port_num;
+    freeaddrinfo(res);
+    return (out_endpoint->ip.addr_be != 0U) ? HAL_OK : HAL_ERR_INVALID_ADDRESS;
+}
+
+NODISCARD HalError UdpTransport_send_to_endpoint(
+    const UdpTransport_Owned *ctx,
+    SbUdpEndpoint destination,
+    ByteSlice_Loaned datagram
+) {
+    assert(ctx != NULL);
+    assert(ctx->is_open);
+
+    if ((destination.ip.addr_be == 0U) ||
+        (destination.port.port == 0U) ||
+        (datagram.data == NULL) ||
+        (datagram.len == 0U)) {
+        return HAL_ERR_INVALID_ADDRESS;
+    }
+
+    struct sockaddr_in dst_sin;
+    memset(&dst_sin, 0, sizeof(dst_sin));
+    dst_sin.sin_family      = AF_INET;
+    dst_sin.sin_addr.s_addr = htonl(destination.ip.addr_be);
+    dst_sin.sin_port        = htons(destination.port.port);
+
+    const ssize_t sent = sendto(
+        ctx->sock.fd,
+        datagram.data,
+        datagram.len,
+        MSG_DONTWAIT,
+        (const struct sockaddr *)&dst_sin,
+        (socklen_t)sizeof(dst_sin)
+    );
+    return (sent >= 0) ? HAL_OK : HAL_ERR_SEND_FAILED;
+}
+
+NODISCARD HalError UdpTransport_recv_any(
+    const UdpTransport_Owned *ctx,
+    SbWirePacket_Owned *out_pkt,
+    SbUdpEndpoint *out_source,
+    StationId *out_hinted_sender
+) {
+    assert(ctx != NULL);
+    assert(ctx->is_open);
+    assert(out_pkt != NULL);
+    assert(out_source != NULL);
+
+    *out_pkt    = (SbWirePacket_Owned){0};
+    *out_source = (SbUdpEndpoint){0};
+    if (out_hinted_sender != NULL) {
+        *out_hinted_sender = (StationId){ .id = 0U };
+    }
+
+    struct sockaddr_storage src_addr;
+    socklen_t src_len = (socklen_t)sizeof(src_addr);
+    memset(&src_addr, 0, sizeof(src_addr));
+
+    const ssize_t nread = recvfrom(
+        ctx->sock.fd,
+        out_pkt->bytes,
+        sizeof(out_pkt->bytes),
+        MSG_DONTWAIT,
+        (struct sockaddr *)&src_addr,
+        &src_len
+    );
+    if (nread < 0) {
+        if ((errno == EAGAIN) || (errno == EWOULDBLOCK)) {
+            return HAL_ERR_WOULD_BLOCK;
+        }
+        return HAL_ERR_RECV_FAILED;
+    }
+    if ((nread < (ssize_t)UHURA_WIRE_HEADER_BYTES) ||
+        (nread > (ssize_t)UHURA_SB_MAX_PACKET_BYTES)) {
+        return HAL_ERR_RECV_FAILED;
+    }
+
+    if (src_addr.ss_family == AF_INET) {
+        const struct sockaddr_in *sin4 = (const struct sockaddr_in *)&src_addr;
+        out_source->ip.addr_be         = ntohl(sin4->sin_addr.s_addr);
+        out_source->port.port          = ntohs(sin4->sin_port);
+    }
+
+    if (out_hinted_sender != NULL) {
+        for (uint8_t id = 1U; id <= (uint8_t)UHURA_MAX_PEERS; ++id) {
+            if (sockaddr_matches_endpoint(&src_addr, src_len, &ctx->peer_endpoints[id - 1U])) {
+                *out_hinted_sender = (StationId){ .id = id };
+                break;
+            }
+        }
+    }
+
+    out_pkt->len      = (uint16_t)nread;
+    out_pkt->is_valid = true;
+    return HAL_OK;
+}
+
 /* =========================================================================
  * Zero-Malloc Multi-NIC Off-Grid LAN Discovery (UDP Port 4710)
  * ========================================================================= */
@@ -511,6 +665,7 @@ void LanDiscovery_poll_rx(
     LanDiscoveryBeaconParams local_info,
     IntercomCore_Owned * restrict core,
     UdpTransport_Owned * restrict audio_udp,
+    SwitchboardClient_Owned * restrict opt_sb_client,
     MonotonicTimeUs now
 ) {
     assert(ctx != NULL);
@@ -576,6 +731,18 @@ void LanDiscovery_poll_rx(
             .ipv4_addr = src_sin.sin_addr,
             .port      = opened.audio_port
         });
+
+        if (opt_sb_client != NULL) {
+            SwitchboardClient_note_lan_peer(opt_sb_client, (SbClientLanNoteParams){
+                .slot         = assigned_slot,
+                .peer_node_id = opened.sender_node_id,
+                .lan_endpoint = {
+                    .ip   = { .addr_be = ntohl(src_sin.sin_addr.s_addr) },
+                    .port = opened.audio_port
+                },
+                .now          = now
+            });
+        }
 
         /* Loop-free immediate Unicast-Echo reply (< 1 ms pairing!) */
         if (((opened.flags.bits & (uint8_t)BEACON_FLAG_UNICAST_REPLY) == 0U) &&

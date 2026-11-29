@@ -5,6 +5,7 @@
 #include "core/intercom_core.h"
 #include "core/lan_beacon.h"
 #include "core/spsc_pcm_ring.h"
+#include "core/switchboard_client.h"
 #include "core/types.h"
 
 #include <netinet/in.h>
@@ -120,6 +121,27 @@ NODISCARD HalError UdpTransport_recv_next(
     StationId *out_hinted_sender
 );
 
+/* Startup-only host[:port] -> SbUdpEndpoint resolver (default port 4711 if omitted) */
+NODISCARD HalError UdpTransport_resolve_server_spec(
+    const char *host_port_spec,
+    SbUdpEndpoint *out_endpoint
+);
+
+/* Sends an arbitrary packet (SB_REGISTER, SB_RELAY or Direct WAN v2) on the shared audio socket */
+NODISCARD HalError UdpTransport_send_to_endpoint(
+    const UdpTransport_Owned *ctx,
+    SbUdpEndpoint destination,
+    ByteSlice_Loaned datagram
+);
+
+/* Receives full-sized Switchboard or 'UHUR' v2 UDP datagram + IPv4 source endpoint */
+NODISCARD HalError UdpTransport_recv_any(
+    const UdpTransport_Owned *ctx,
+    SbWirePacket_Owned *out_pkt,
+    SbUdpEndpoint *out_source,
+    StationId *out_hinted_sender
+);
+
 /* -------------------------------------------------------------------------
  * 1b. Zero-Malloc Multi-NIC Off-Grid LAN Discovery Socket (UDP Port 4710)
  * ------------------------------------------------------------------------- */
@@ -160,6 +182,7 @@ void LanDiscovery_poll_rx(
     LanDiscoveryBeaconParams local_info,
     IntercomCore_Owned * restrict core,
     UdpTransport_Owned * restrict audio_udp,
+    SwitchboardClient_Owned * restrict opt_sb_client,
     MonotonicTimeUs now
 );
 

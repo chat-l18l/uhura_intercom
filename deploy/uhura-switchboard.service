@@ -1,0 +1,31 @@
+[Unit]
+Description=UHURA Zero-Magic C23 Switchboard Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/uhura-switchboard \
+    --config /etc/uhura/allowed_kringen.conf \
+    --port 4711 \
+    --alt-port 443 \
+    --status-json /run/uhura/status.json
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=2
+
+# Hardened sandboxing on Ubuntu 24.04 / Debian 12 VPS
+DynamicUser=yes
+RuntimeDirectory=uhura
+RuntimeDirectoryMode=0755
+ConfigurationDirectory=uhura
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

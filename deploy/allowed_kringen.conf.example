@@ -1,0 +1,13 @@
+# UHURA Switchboard Server — Toegestane Kringen (/etc/uhura/allowed_kringen.conf)
+# Herladen zonder gesprekonderbreking: sudo systemctl reload uhura-switchboard (SIGHUP)
+#
+# Optie A — Zero-Knowledge Token (AANBEVOLEN op een publieke VPS!):
+#   Genereer op je eigen pc met:
+#     ./uhura-switchboard --print-token "gezin-oetelaar-9f4k-2m8p"
+#   De VPS kent zo NIET de KringKey en kan kamernamen of X25519-sleutels niet inzien!
+# token = gezin:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+#
+# Optie B — Direct op Kring-naam (server berekent zelf de SwitchboardAuthKey):
+kring = thuis
+# kring = gezin-oetelaar-9f4k-2m8p
+# kring = schoonma-7x3p-9q2w

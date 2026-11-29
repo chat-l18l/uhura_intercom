@@ -23,7 +23,8 @@ enum {
     WIN_TIMER_ID      = 1U,
     WIN_TIMER_MS      = 5U,
     MAX_CONFIG_ITEMS  = 16U,
-    KRING_STR_MAX     = 48U
+    KRING_STR_MAX     = 48U,
+    SERVER_SPEC_MAX   = 128U
 };
 
 typedef enum {
@@ -38,6 +39,8 @@ typedef struct {
     char          keyfile_path[MAX_PATH];
     char          kringen[UHURA_MAX_KRINGEN][KRING_STR_MAX];
     uint8_t       kring_count;
+    char          servers[UHURA_SB_MAX_SERVERS][SERVER_SPEC_MAX];
+    uint8_t       server_count;
     UdpPort       bind_port;
     VolumePercent initial_volume;
     ChimeMode     chime_mode;
@@ -47,11 +50,12 @@ typedef struct {
 } StartupConfig;
 
 typedef struct {
-    IntercomCore_Owned    core;
-    WinUdpTransport_Owned udp;
-    WinLanDiscovery_Owned discovery;
-    KringKeyring_Owned    keyring;
-    WinAudioHal_Owned     audio;
+    IntercomCore_Owned      core;
+    WinUdpTransport_Owned   udp;
+    WinLanDiscovery_Owned   discovery;
+    SwitchboardClient_Owned sb_client;
+    KringKeyring_Owned      keyring;
+    WinAudioHal_Owned       audio;
     HWND                  hwnd;
     HFONT                 font_title;
     HFONT                 font_body;
@@ -73,6 +77,7 @@ typedef struct {
     uint32_t              synth_phase_q32;
     uint32_t              synth_ticks;
     uint32_t              ui_refresh_div;
+    uint32_t              sb_tick_div;
 } WinAppRuntime_Owned;
 
 static const int16_t WIN_SINE_32[32] = {
@@ -131,6 +136,44 @@ static void add_kring_to_cfg(StartupConfig *cfg, const char *kring_str) {
         copy_str_safe(cfg->kringen[cfg->kring_count], (size_t)KRING_STR_MAX, kring_str);
         cfg->kring_count = (uint8_t)(cfg->kring_count + 1U);
     }
+}
+
+/* Parses "uhura1.hexnut.net:4711, uhura2.hexnut.net:4711" into cfg->servers */
+static void append_server_specs_to_cfg(StartupConfig *cfg, const char *list_str) {
+    assert(cfg != NULL);
+    if (list_str == NULL) {
+        return;
+    }
+    const char *p = list_str;
+    for (size_t guard = 0U; (guard < 4U) && (*p != '\0'); ++guard) {
+        while ((*p != '\0') && (isspace((unsigned char)*p) || (*p == ',') || (*p == ';'))) {
+            ++p;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        const char *tok = p;
+        while ((*p != '\0') && (*p != ',') && (*p != ';')) {
+            ++p;
+        }
+        size_t tlen = (size_t)(p - tok);
+        while ((tlen > 0U) && isspace((unsigned char)tok[tlen - 1U])) {
+            --tlen;
+        }
+        if ((tlen > 0U) && (tlen < (size_t)SERVER_SPEC_MAX) &&
+            (cfg->server_count < (uint8_t)UHURA_SB_MAX_SERVERS)) {
+            memset(cfg->servers[cfg->server_count], 0, (size_t)SERVER_SPEC_MAX);
+            memcpy(cfg->servers[cfg->server_count], tok, tlen);
+            cfg->server_count = (uint8_t)(cfg->server_count + 1U);
+        }
+    }
+}
+
+static SbClientNoncePair win_draw_sb_nonces(void) {
+    SbClientNoncePair pair = {0};
+    (void)WinCryptoHal_random_nonce24(&pair.card_nonce);
+    (void)WinCryptoHal_random_nonce24(&pair.outer_nonce);
+    return pair;
 }
 
 /* Parses comma/semicolon-separated NodeCodes ("XXXX-XXXX-XXXX-XXXX") */
@@ -259,6 +302,8 @@ static void load_uhura_txt_next_to_exe(StartupConfig *cfg) {
             copy_str_safe(cfg->local_name, sizeof(cfg->local_name), val);
         } else if (strcmp(key, "kring") == 0) {
             add_kring_to_cfg(cfg, val);
+        } else if (strcmp(key, "server") == 0) {
+            append_server_specs_to_cfg(cfg, val);
         } else if (strcmp(key, "bind") == 0) {
             copy_str_safe(cfg->bind_ip, sizeof(cfg->bind_ip), val);
         } else if (strcmp(key, "port") == 0) {
@@ -278,18 +323,58 @@ static void load_uhura_txt_next_to_exe(StartupConfig *cfg) {
 }
 
 static void win_drain_tx(WinAppRuntime_Owned *app) {
+    const MonotonicTimeUs now = win_monotonic_us(app);
+
+    SbClientTxDatagram_Owned ctrl_tx = {0};
+    for (size_t cg = 0U; cg < (size_t)UHURA_SB_CLIENT_OUTBOX_CAP; ++cg) {
+        if (SwitchboardClient_pop_ctrl_tx_move(&app->sb_client, &ctrl_tx) != SB_CLI_OK) {
+            break;
+        }
+        (void)WinUdpTransport_send_to_endpoint(
+            &app->udp,
+            ctrl_tx.destination,
+            SbWirePacket_loan(&ctrl_tx.packet)
+        );
+    }
+
     TxEnvelope_Owned env = {0};
     for (size_t g = 0U; g < (size_t)UHURA_TX_OUTBOX_CAPACITY; ++g) {
         if (IntercomCore_pop_tx_move(&app->core, &env) != CORE_OK) {
             break;
         }
-        (void)WinUdpTransport_send_fanout(
-            &app->udp,
-            (WinUdpFanoutParams){
-                .recipients = env.recipients,
-                .datagram   = WireDatagram_loan(&env.datagram)
+
+        for (uint8_t id = 1U; id <= (uint8_t)UHURA_MAX_PEERS; ++id) {
+            const StationId slot = { .id = id };
+            if (!TargetPeerMask_contains(env.recipients, slot)) {
+                continue;
             }
-        );
+
+            SbClientRoutedPacket_Owned routed = {0};
+            if (SwitchboardClient_route_v2_tx(
+                    &app->sb_client,
+                    (SbClientRouteTxParams){
+                        .recipient_slot = slot,
+                        .packet_kind    = env.kind,
+                        .v2_datagram    = WireDatagram_loan(&env.datagram),
+                        .now            = now
+                    },
+                    &routed
+                ) == SB_CLI_OK) {
+                (void)WinUdpTransport_send_to_endpoint(
+                    &app->udp,
+                    routed.destination,
+                    SbWirePacket_loan(&routed.wire_packet)
+                );
+            } else {
+                (void)WinUdpTransport_send_fanout(
+                    &app->udp,
+                    (WinUdpFanoutParams){
+                        .recipients = TargetPeerMask_from_station(slot),
+                        .datagram   = WireDatagram_loan(&env.datagram)
+                    }
+                );
+            }
+        }
     }
 }
 
@@ -497,10 +582,19 @@ static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owne
         );
         (void)SelectObject(hdc, app->font_body);
         (void)SetTextColor(hdc, is_loud ? RGB(253, 224, 71) : RGB(148, 163, 184));
+        const SbPeerPathKind pkind = SwitchboardClient_active_path(&app->sb_client, sid, now);
+        const char *online_lbl = "Online";
+        if (pkind == SB_PATH_DIRECT_LAN) {
+            online_lbl = "LAN";
+        } else if (pkind == SB_PATH_DIRECT_WAN) {
+            online_lbl = "Direct";
+        } else if (pkind == SB_PATH_RELAY_WAN) {
+            online_lbl = "Relay";
+        }
         RECT act_r = { pr.right - 82, pr.top, pr.right - 8, pr.bottom };
         (void)DrawTextA(
             hdc,
-            is_loud ? "GELUID!" : (is_stream ? "Luistert.." : (is_online ? "Online" : "Offline")),
+            is_loud ? "GELUID!" : (is_stream ? "Luistert.." : (is_online ? online_lbl : "Offline")),
             -1,
             &act_r,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE
@@ -695,26 +789,54 @@ static void on_periodic_timer(HWND hwnd, WinAppRuntime_Owned *app) {
         make_win_beacon_params(app),
         &app->core,
         &app->udp,
+        &app->sb_client,
         now
     );
 
-    /* 2. Drain incoming 'UHUR' v2 encrypted Winsock2 UDP datagrams */
+    /* 2. Drain incoming Switchboard replies OR 'UHUR' v2 encrypted datagrams */
     for (size_t i = 0U; i < 32U; ++i) {
-        WireDatagram_Owned rx_dgram = {0};
-        StationId hinted_slot       = { .id = 0U };
-        const WinHalError rx_err    = WinUdpTransport_recv_next(&app->udp, &rx_dgram, &hinted_slot);
+        SbWirePacket_Owned rx_pkt = {0};
+        SbUdpEndpoint rx_src      = {0};
+        StationId hinted_slot     = { .id = 0U };
+        const WinHalError rx_err  = WinUdpTransport_recv_any(&app->udp, &rx_pkt, &rx_src, &hinted_slot);
         if (rx_err == WIN_HAL_ERR_WOULD_BLOCK) {
             break;
         }
-        if ((rx_err == WIN_HAL_OK) && rx_dgram.is_valid) {
-            IntercomCore_on_rx_datagram(
+        if ((rx_err != WIN_HAL_OK) || !rx_pkt.is_valid) {
+            continue;
+        }
+
+        if (SwitchboardClient_has_servers(&app->sb_client)) {
+            const bool consumed = SwitchboardClient_try_consume_control_rx(
+                &app->sb_client,
                 &app->core,
-                (IntercomRxDatagramParams){
-                    .raw_datagram  = WireDatagram_loan(&rx_dgram),
-                    .now           = now,
-                    .hinted_sender = hinted_slot
+                (SbClientRxParams){
+                    .source_endpoint = rx_src,
+                    .raw_datagram    = SbWirePacket_loan(&rx_pkt),
+                    .reply_nonces    = win_draw_sb_nonces(),
+                    .now             = now
                 }
             );
+            if (consumed) {
+                continue;
+            }
+        }
+
+        IntercomCore_on_rx_datagram(
+            &app->core,
+            (IntercomRxDatagramParams){
+                .raw_datagram  = SbWirePacket_loan(&rx_pkt),
+                .now           = now,
+                .hinted_sender = hinted_slot
+            }
+        );
+
+        if (StationId_is_valid(app->core.last_rx_verified_sender)) {
+            SwitchboardClient_note_verified_v2_rx(&app->sb_client, (SbClientVerifiedRxParams){
+                .slot            = app->core.last_rx_verified_sender,
+                .source_endpoint = rx_src,
+                .now             = now
+            });
         }
     }
     win_drain_tx(app);
@@ -755,6 +877,17 @@ static void on_periodic_timer(HWND hwnd, WinAppRuntime_Owned *app) {
         ((now.us - app->last_beacon_tx.us) >= (uint64_t)UHURA_LAN_BEACON_INTERVAL_US)) {
         app->last_beacon_tx = now;
         WinLanDiscovery_broadcast_beacons(&app->discovery, make_win_beacon_params(app));
+    }
+
+    /* 5. Periodic Switchboard keepalive / Dual-VPS failover check */
+    app->sb_tick_div += 1U;
+    if ((app->sb_tick_div >= 100U) && SwitchboardClient_has_servers(&app->sb_client)) {
+        app->sb_tick_div = 0U;
+        SwitchboardClient_tick(&app->sb_client, (SbClientTickParams){
+            .nonces = win_draw_sb_nonces(),
+            .now    = now
+        });
+        win_drain_tx(app);
     }
 
     if ((now.us > app->next_tick_us) && ((now.us - app->next_tick_us) > 50000ULL)) {
@@ -888,6 +1021,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             copy_str_safe(cfg.local_name, sizeof(cfg.local_name), __argv[++i]);
         } else if ((strcmp(arg, "--kring") == 0) && ((i + 1) < __argc)) {
             add_kring_to_cfg(&cfg, __argv[++i]);
+        } else if ((strcmp(arg, "--server") == 0) && ((i + 1) < __argc)) {
+            append_server_specs_to_cfg(&cfg, __argv[++i]);
         } else if ((strcmp(arg, "--keyfile") == 0) && ((i + 1) < __argc)) {
             copy_str_safe(cfg.keyfile_path, sizeof(cfg.keyfile_path), __argv[++i]);
         } else if ((strcmp(arg, "--bind") == 0) && ((i + 1) < __argc)) {
@@ -1007,6 +1142,44 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     app.last_beacon_tx = win_monotonic_us(&app);
     WinLanDiscovery_broadcast_beacons(&app.discovery, make_win_beacon_params(&app));
 
+    /* Initialize SwitchboardClient AFTER WSAStartup (inside WinUdpTransport_open) */
+    SwitchboardClient_init(&app.sb_client, (SbClientInitParams){
+        .local_node_id   = app.local_node_id,
+        .local_pubkey    = app.local_pubkey,
+        .local_boot_salt = app.local_boot_salt,
+        .local_lan_hint  = { .ip = { .addr_be = 0U }, .port = cfg.bind_port },
+        .station_name    = app.local_name
+    });
+    if (cfg.kring_count == 0U) {
+        (void)SwitchboardClient_add_kring(
+            &app.sb_client,
+            (ByteSlice_Loaned){ .data = (const uint8_t *)"thuis", .len = 5U }
+        );
+    } else {
+        for (uint8_t k = 0U; k < cfg.kring_count; ++k) {
+            (void)SwitchboardClient_add_kring(
+                &app.sb_client,
+                (ByteSlice_Loaned){
+                    .data = (const uint8_t *)cfg.kringen[k],
+                    .len  = strlen(cfg.kringen[k])
+                }
+            );
+        }
+    }
+    for (uint8_t s = 0U; s < cfg.server_count; ++s) {
+        SbUdpEndpoint srv_ep = {0};
+        if (WinUdpTransport_resolve_server_spec(cfg.servers[s], &srv_ep) == WIN_HAL_OK) {
+            (void)SwitchboardClient_add_server(&app.sb_client, srv_ep);
+        }
+    }
+    if (SwitchboardClient_has_servers(&app.sb_client)) {
+        SwitchboardClient_tick(&app.sb_client, (SbClientTickParams){
+            .nonces = win_draw_sb_nonces(),
+            .now    = app.last_beacon_tx
+        });
+        win_drain_tx(&app);
+    }
+
     (void)timeBeginPeriod(1U);
     (void)WinAudioHal_open_and_start(&app.audio, (WinAudioConfigParams){ .mode = cfg.audio_mode });
 
@@ -1113,6 +1286,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     (void)timeEndPeriod(1U);
     WinLanDiscovery_close(&app.discovery);
     WinUdpTransport_close(&app.udp);
+    SwitchboardClient_wipe(&app.sb_client);
     IntercomCore_wipe(&app.core);
     KringKeyring_wipe(&app.keyring);
     return 0;

@@ -98,6 +98,15 @@ We hoeven het wiel niet opnieuw uit te vinden; twee eerdere eigen projecten leve
   1. **Versleuteld 108-byte `LAN_BEACON` elke 5s op Subnet-Broadcast + Multicast (`239.255.85.72:4710`):** Uit de lokale `kring`-naam (standaard `"thuis"`) wordt met `BLAKE2b` direct een 32-byte groepssleutel afgeleid waarmee posten op hetzelfde Wi-Fi elkaars `NodeId`, naam en `X25519` publieke sleutel zonder server leren kennen, gevolgd door directe Unicast audio.
   2. **Zero-Wall-Clock & AutoIP (`169.254.x.x`):** Geen enkele controle gebruikt kalendertijd (zodat een koude herstart op `1970-01-01` na stroomuitval nooit faalt; anti-replay reset via een random `BootSessionSalt`), en met `LWIP_AUTOIP` werkt het zelfs op een kaal Wi-Fi punt zonder DHCP-router.
 
+### Besluit 11 — Zero-Knowledge C23 `epoll` Switchboard met Stateless Cookie Anti-Amplificatie & Losgekoppeld Django-Beheer
+- **Keuze:**
+  1. **Puur C23 `uhura-switchboard` op native Linux `epoll` + `timerfd` + `signalfd` (`0` externe libraries, alléén `libc.so.6`):** Geen `libuv`/`libev`, geen OpenSSL en geen runtime database-afhankelijkheid; herstarten of updaten van een latere Django web-app verbreekt **nooit** een actief gesprek (koppeling verloopt via `allowed_kringen.conf` + `SIGHUP` en atomaire `/run/uhura/status.json` in RAM).
+  2. **Strikte Sleutelscheiding (*Need-to-Know*) & Anti-Amplificatie:** De VPS ontvangt alléén `SwitchboardAuthKey` (`token = label:<64-hex>`) en kent `KringKey` **niet**, waardoor de server geen kamernamen kan lezen en geen `X25519`-sleutels kan vervalsen. Een stateless `16-byte` `BLAKE2b` IP:Poort-cookie (`68 B` challenge op een `188 B` registratie = `0,36x`) sluit zowel UDP-amplificatie als endpoint-kaping door gespoofte bron-IP's wiskundig uit.
+
+### Besluit 12 — Vierde Target: Slanke Native Android App (`uhura.apk`) Zónder Firebase
+- **Context:** Familieleden hebben niet altijd hun laptop openstaan, maar wél hun Android-telefoon bij de hand.
+- **Keuze:** Hergebruik `src/core/` voor **100% ongewijzigd** via de Android NDK (Clang C23 + native `<aaudio/AAudio.h>` 10 ms audio) met een flinterdunne Kotlin UI (~1,5 MB `.apk`, sideloadbaar zonder Play Store of Google Firebase). Standaard gebruikt de app `0%` batterij wanneer gesloten, met een expliciete schakelaar *"Blijf bereikbaar op achtergrond (aan de lader)"* via een eigen Android Foreground Service.
+
 ---
 
 ## 4. Stapsgewijze Roadmap (Bouw & Test per Fase)
@@ -129,13 +138,14 @@ Elke fase heeft een heldere afbakening, een eigen kort detail-ontwerp vooraf, en
   - Setup-modus te activeren via knopcombinatie op de `MCP23017`, met duidelijke LED-indicatie ("Instelmodus actief").
 - **Oplevertest Fase 3:** Verbinden via telefoon met het Captive Portal, Wi-Fi + hotspot instellen, en verifiëren dat het kastje na stroomonderbreking binnen ~2 seconden weer online is.
 
-### Fase 5 — Dual-VPS Switchboard (Amsterdam), WAN Hole-Punching & Eduroam TCP-443 Relay
-- **Doel:** Stekker-erin autoconfiguratie met alléén een `kring = ...` code tussen huishoudens (*Ma / Zus / Schoonmoeder*) én gegarandeerde verbinding vanuit het **Eduroam**-lab, volledig in eigen beheer op twee Amsterdamse Linux-VPS'en (primair + automatische failover).
-- **Onderdelen:**
-  1. **Lichtgewicht Switchboard Daemon + Webbeheer:** Kringen beheren, publiek `WAN IP:poort` ontdekken op dezelfde UDP-socket en peer-lijsten per kastje verstrekken.
-  2. **Simultaneous UDP Hole Punching** voor directe 0 ms verbindingen tussen thuisrouters (KPN/Ziggo/Odido).
-  3. **Blinde Poort-443 Relay** (UDP `443` + uitgaande TCP/TLS `443` via ingebouwde Windows SChannel / ESP-IDF `esp-tls` / Nginx TLS) voor automatische fallback op Eduroam en 4G CGNAT.
-- **Oplevertest Fase 5:** Eén kastje thuis achter consumenten-NAT en één node achter **Eduroam** (of 4G hotspot) vinden elkaar automatisch op basis van hun Kring-code en voeren een vertragingsarm gesprek.
+### Fase 5 — Dual-VPS Switchboard (`uhura-switchboard`), WAN Hole-Punching & Blinde Relay *(Voltooid ✅)*
+- **Opgeleverd:**
+  - `switchboard_proto.c`, `switchboard_engine.c`, `switchboard_client.c` en `main_switchboard.c` (`uhura-switchboard` linkt uitsluitend `libc.so.6`, `0` `malloc`, `SIGHUP` hot-reload, atomaire `status.json` en `deploy/uhura-switchboard.service`).
+  - Automatische 3-traps client-padkeuze (*Direct LAN → Direct WAN Hole-Punch → Blinde `16 B` Relay*) + Dual-VPS failover in zowel Linux als Windows 11 (`11/11` unit-tests groen).
+  - *Optionele vervolgstap:* Django web-dashboard bovenop `status.json`/`allowed_kringen.conf` + Caddy/Nginx `/tunnel` TCP-443 wrapper voor netwerken waar UDP volledig geblokkeerd is.
+
+### Fase 2c — Native Android Client (`uhura.apk` op NDK C23 + `AAudio`)
+- **Doel:** Dezelfde `src/core/` (inclusief Off-Grid LAN + Amsterdam Switchboard + 30s Care-Listen) beschikbaar maken op de Android-telefoon van familieleden (~1,5 MB `.apk`, 0% batterij in rust + optionele Foreground-Service lader-standby, zonder Firebase).
 
 ### Fase 6 — Acoustic Echo Cancellation (AEC) & Handsfree Optie
 - **Doel:** Optionele handsfree terugpraat-modus achter de bestaande `DuplexGate_process_10ms` aansluiting (op Linux via lichte fixed-point AEC, op ESP32-S3 eventueel ondersteund door ESP-SR / hardware-acceleratie).

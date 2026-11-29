@@ -54,6 +54,7 @@ typedef enum {
 } CallKind;
 
 typedef struct {
+    PacketKind         kind;
     TargetPeerMask     recipients;
     WireDatagram_Owned datagram;
     bool               is_valid;
@@ -179,6 +180,7 @@ typedef struct {
     OpusEncoder_Owned      encoder;
     RxStreamSlot_Owned     rx_streams[UHURA_MAX_RX_STREAMS];
     TxOutbox_Owned         tx_outbox;
+    StationId              last_rx_verified_sender;
     uint32_t               rx_dropped_packets;
     uint32_t               unauthorized_listen_attempts;
     bool                   is_initialized;
