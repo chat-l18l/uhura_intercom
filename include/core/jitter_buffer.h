@@ -9,8 +9,9 @@
  * transitions, in-band FEC lookahead, and bounded PLC decay.
  * ========================================================================= */
 enum {
-    UHURA_DEFAULT_PREFETCH_SLOTS = 2U,  /* 20 ms target jitter depth */
-    UHURA_MAX_CONSECUTIVE_PLC    = 8U   /* 80 ms max PLC before returning to idle */
+    UHURA_DEFAULT_PREFETCH_SLOTS = 4U,  /* 4 * 20 ms = 80 ms target Wi-Fi / 4G jitter cushion */
+    UHURA_MAX_CONSECUTIVE_PLC    = 6U,  /* 6 * 20 ms = 120 ms max PLC before returning to idle */
+    UHURA_JITTER_HIGH_WATER      = 10U  /* 10 * 20 ms = 200 ms max latency before 1-frame catch-up */
 };
 
 typedef enum {
@@ -71,7 +72,7 @@ NODISCARD JitterPushResult JitterBuffer_push_move(
     EncodedFrame_Owned * restrict frame_in
 );
 
-NODISCARD JitterPopStatus JitterBuffer_pop_10ms(
+NODISCARD JitterPopStatus JitterBuffer_pop_frame(
     JitterBuffer_Owned * restrict ctx,
     EncodedFrame_Owned * restrict out_frame
 );

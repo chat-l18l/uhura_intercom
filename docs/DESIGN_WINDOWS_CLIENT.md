@@ -45,15 +45,15 @@ Microsofts traditionele `cl.exe` (MSVC) ondersteunt moderne **ISO C23** (`[[nodi
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-1. **Audio (`src/platform/win32/audio_winmm.c` — On-Demand Microfoon):**
-   - Gebruikt vier statisch voorbereide `WAVEHDR`-blokken van exact `480` samples (`10 ms` @ `48 kHz` mono `int16_t`) met `CALLBACK_EVENT`.
+1. **Audio (`src/platform/win32/audio_winmm.c` — On-Demand Microfoon & Speaker Prefill):**
+   - Gebruikt vijf statisch voorbereide `WAVEHDR`-blokken van exact `960` samples (`20 ms` @ `48 kHz` mono `int16_t`) met `CALLBACK_EVENT` en een `2-frame` (`40 ms`) SPSC speaker-prefill + drift-cap tegen fase-underruns.
    - **Cruciale privacy- & antivirus-eigenschap:** bij het opstarten opent `uhura.exe` alléén de luidspreker; de fysieke Windows-microfoon (`waveInOpen`) blijft bij rust **100% gesloten** en gaat pas *on-demand* open wanneer de gebruiker op Spreken drukt of een geautoriseerd 30s-luistervenster actief is. Dit voorkomt zowel onterechte Windows Defender AI-spywaremeldingen bij het opstarten als een permanent brandend microfoon-icoontje in de Windows 11-taakbalk.
 2. **Windows 11 Manifest & Versie-informatie (`uhura.rc` + `uhura.manifest`):**
    - Ingebakken via `windres` met `asInvoker` UAC-rechten, Windows 10/11 compatibiliteits-GUID, `PerMonitorV2` DPI-scherpte en `VS_VERSION_INFO` metadata.
 3. **Sleutelopslag & Netwerk (`identity_win32.c` + `net_winsock.c`):**
    - Persistente 32-byte sleutelseed (`uhura_node.key` naast `uhura.exe`) gevoed door `BCryptGenRandom`.
    - Zero-`malloc` Multi-NIC Off-Grid LAN Discovery op UDP poort `4710` via `GetIpAddrTable()` (`SO_REUSEADDR` zodat meerdere lokale testposten bakens kunnen delen) + non-blocking Winsock2 `'UHUR'` v2 audio & Switchboard op poort `4711` met **`SO_EXCLUSIVEADDRUSE`** + self-loop guard (zodat een tweede proces nooit stilzwijgend de unicast poort kan kapen).
-4. **GUI, `[Kopieer Code]`, Switchboard-status & Zero-Config Opstart (`src/platform/win32/main_win32.c`):**
-   - Geen globale variabelen (`WinAppRuntime_Owned*` hangt aan het venster via `GWLP_USERDATA`), en exacte `10,00 ms` klok-tracking via `QueryPerformanceCounter`.
+4. **GUI, High-Resolution Klok, `[Kopieer Code]` & Zero-Config Opstart (`src/platform/win32/main_win32.c`):**
+   - Geen globale variabelen (`WinAppRuntime_Owned*` hangt aan het venster via `GWLP_USERDATA`), en exacte `20,00 ms` klok-tracking via `CreateWaitableTimerExW(..., CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)` + `WSAEventSelect(..., FD_READ)` in `MsgWaitForMultipleObjects` (`< 0,5 ms` timer-jitter en `< 0,1 ms` Wi-Fi pakket-ontvangst, 100% single-threaded zonder mutexen).
    - Start direct **zónder `uhura.txt`** op in `kring = thuis` met de Windows-computernaam, toont bovenaan de permanente **`Mijn Code: XXXX-XXXX-XXXX-XXXX`** met een **`[Kopieer Code]`** klembordknop, toont live de Switchboard-uplink (`SB: Verbonden` / `SB: Verbinden...`) plus per peer het gekozen pad (`LAN`, `Direct`, `Relay`), en ondersteunt optioneel `uhura.txt` (`name = ...`, `kring = ...`, `server = ...`, `allow_listen = XXXX-XXXX-XXXX-XXXX`).
    - **Echte vasthoud-knoppen met de muis (`SetCapture` op `WM_LBUTTONDOWN` / `WM_LBUTTONUP`):** Knop ingedrukt houden = spreken, loslaten = luisteren (of bij de oranje Welzijns-knop: automatisch 30 seconden gevoelig meeluisteren).

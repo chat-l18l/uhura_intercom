@@ -19,7 +19,7 @@
  * Zero external DLLs, zero heap allocations, zero mutable globals.
  * ========================================================================= */
 enum {
-    UHURA_WINMM_BUF_COUNT    = 4U, /* 4 x 10 ms = 40 ms low-latency audio ring */
+    UHURA_WINMM_BUF_COUNT    = 5U, /* 5 x 20 ms = 100 ms jitter-safe hardware audio ring */
     UHURA_WIN_IP_STR_MAX     = 64U,
     UHURA_WIN_MAX_NET_IFACES = 8U
 };
@@ -209,6 +209,7 @@ typedef struct {
     atomic_bool       stop_requested;
     atomic_bool       want_mic_active; /* On-demand mic: closed at idle for privacy & AV trust */
     WinAudioMode      mode;
+    bool              playback_primed;
     bool              has_capture_hw;
     bool              has_playback_hw;
     bool              thread_started;

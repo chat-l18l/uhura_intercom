@@ -33,9 +33,9 @@ int main(void) {
         for (size_t i = 0U; i < (size_t)UHURA_SAMPLES_PER_FRAME; ++i) {
             dc.samples[i] = 12000;
         }
-        AudioDsp_process_capture_10ms(&dsp, PcmFrame_loan_mut(&dc));
+        AudioDsp_process_capture(&dsp, PcmFrame_loan_mut(&dc));
     }
-    /* After 250 ms of pure DC, output must have decayed close to zero */
+    /* After 25 frames of pure DC, output must have decayed close to zero */
     TEST_CHECK(frame_peak(&dc) < 100U);
 
     /* 2. Far-Field Care AGC: Noise-Floor Cap keeps silent room quiet */
@@ -46,7 +46,7 @@ int main(void) {
         for (size_t i = 0U; i < (size_t)UHURA_SAMPLES_PER_FRAME; ++i) {
             quiet_room.samples[i] = ((i & 1U) == 0U) ? 25 : -25;
         }
-        AudioDsp_process_capture_10ms(&dsp, PcmFrame_loan_mut(&quiet_room));
+        AudioDsp_process_capture(&dsp, PcmFrame_loan_mut(&quiet_room));
     }
     /* Must NOT be boosted by 16x (400); capped at <= 2x (+6 dB) */
     TEST_CHECK(frame_peak(&quiet_room) <= 70U);
@@ -58,7 +58,7 @@ int main(void) {
         for (size_t i = 0U; i < (size_t)UHURA_SAMPLES_PER_FRAME; ++i) {
             distant_knock.samples[i] = ((i % 24U) < 12U) ? 450 : -450;
         }
-        AudioDsp_process_capture_10ms(&dsp, PcmFrame_loan_mut(&distant_knock));
+        AudioDsp_process_capture(&dsp, PcmFrame_loan_mut(&distant_knock));
     }
     TEST_CHECK(frame_peak(&distant_knock) > 4000U);
 
@@ -67,17 +67,17 @@ int main(void) {
     PcmFrame_Owned spk = {0};
     PcmFrame_init_silence(&spk);
     spk.samples[10] = 10000;
-    AudioDsp_process_playback_10ms(&dsp, PcmFrame_loan_mut(&spk));
+    AudioDsp_process_playback(&dsp, PcmFrame_loan_mut(&spk));
     TEST_CHECK(spk.samples[10] == 0);
 
     AudioDsp_set_playback_gain_mode(&dsp, GAIN_MODE_EMERGENCY_FULL);
     spk.samples[10] = 10000;
-    AudioDsp_process_playback_10ms(&dsp, PcmFrame_loan_mut(&spk));
+    AudioDsp_process_playback(&dsp, PcmFrame_loan_mut(&spk));
     TEST_CHECK(spk.samples[10] == 10000);
 
     AudioDsp_set_playback_gain_mode(&dsp, GAIN_MODE_USER_LEVEL);
     spk.samples[10] = 10000;
-    AudioDsp_process_playback_10ms(&dsp, PcmFrame_loan_mut(&spk));
+    AudioDsp_process_playback(&dsp, PcmFrame_loan_mut(&spk));
     TEST_CHECK(spk.samples[10] == 0);
 
     return 0;

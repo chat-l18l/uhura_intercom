@@ -46,12 +46,12 @@ int main(void) {
     for (uint16_t cycle = 0U; cycle < 64U; ++cycle) {
         PcmFrame_Owned in = {0};
         PcmFrame_init_silence(&in);
-        in.samples[479] = (int16_t)cycle;
+        in.samples[UHURA_SAMPLES_PER_FRAME - 1U] = (int16_t)cycle;
         TEST_CHECK(SpscPcmRing_push_move(&ring, &in) == RING_OK);
 
         PcmFrame_Owned out = {0};
         TEST_CHECK(SpscPcmRing_pop_move(&ring, &out) == RING_OK);
-        TEST_CHECK(out.samples[479] == (int16_t)cycle);
+        TEST_CHECK(out.samples[UHURA_SAMPLES_PER_FRAME - 1U] == (int16_t)cycle);
     }
 
     /* 3. Verify saturating int16 mixer clamps instead of overflowing */

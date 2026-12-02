@@ -184,15 +184,16 @@ static void print_usage(const char *prog) {
     );
 }
 
-NODISCARD static FileDesc create_10ms_timerfd(void) {
+NODISCARD static FileDesc create_frame_timerfd(void) {
     const int tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
     if (tfd < 0) {
         return (FileDesc){ .fd = -1 };
     }
 
+    const long frame_ns = (long)UHURA_FRAME_DURATION_MS * 1000000L;
     struct itimerspec its = {
-        .it_interval = { .tv_sec = 0, .tv_nsec = 10000000L }, /* 10 ms */
-        .it_value    = { .tv_sec = 0, .tv_nsec = 10000000L }
+        .it_interval = { .tv_sec = 0, .tv_nsec = frame_ns },
+        .it_value    = { .tv_sec = 0, .tv_nsec = frame_ns }
     };
     if (timerfd_settime(tfd, 0, &its, NULL) < 0) {
         (void)close(tfd);
@@ -363,7 +364,7 @@ static void fill_synth_mic_frame(AppRuntime_Owned *app, PcmFrame_Owned *out_mic)
             app->synth_phase_q32 += step_440_q32;
         }
     } else if (st == DUPLEX_STATE_AUTO_REPLY_TX) {
-        if ((app->synth_tick_counter % 100U) < 8U) {
+        if ((app->synth_tick_counter % (uint32_t)UHURA_FRAMES_PER_SECOND) < 4U) {
             const uint32_t step_220_q32 = 19685267U;
             for (size_t i = 0U; i < (size_t)UHURA_SAMPLES_PER_FRAME; ++i) {
                 const size_t idx    = (size_t)((app->synth_phase_q32 >> 27U) & 0x1FU);
@@ -611,7 +612,7 @@ int main(int argc, char **argv) {
     if (AudioHal_open_and_start(&app.audio, (AudioHalConfigParams){
             .capture_device  = app.cap_dev,
             .playback_device = app.play_dev,
-            .alsa_latency    = { .ms = 30U },
+            .alsa_latency    = { .ms = 80U },
             .mode            = aud_mode
         }) != HAL_OK) {
         (void)fprintf(
@@ -629,7 +630,7 @@ int main(int argc, char **argv) {
     }
 
     (void)CliControl_open(&app.cli);
-    app.timer_fd  = create_10ms_timerfd();
+    app.timer_fd  = create_frame_timerfd();
     app.signal_fd = create_stop_signalfd();
 
     if ((app.timer_fd.fd < 0) || (app.signal_fd.fd < 0)) {
@@ -818,7 +819,7 @@ int main(int argc, char **argv) {
                 }
 
                 PcmFrame_Owned spk_frame = {0};
-                IntercomCore_tick_10ms(
+                IntercomCore_tick_frame(
                     &app.core,
                     (IntercomTickParams){
                         .mic_pcm = PcmFrame_loan(&mic_frame),
@@ -841,7 +842,7 @@ int main(int argc, char **argv) {
             }
 
             sb_tick_div += 1U;
-            if ((sb_tick_div >= 50U) && SwitchboardClient_has_servers(&app.sb_client)) {
+            if ((sb_tick_div >= 25U) && SwitchboardClient_has_servers(&app.sb_client)) {
                 sb_tick_div = 0U;
                 SwitchboardClient_tick(&app.sb_client, (SbClientTickParams){
                     .nonces = draw_sb_nonce_pair(),
@@ -851,7 +852,7 @@ int main(int argc, char **argv) {
             }
 
             ui_tick_div += 1U;
-            if (ui_tick_div >= 10U) {
+            if (ui_tick_div >= 5U) {
                 ui_tick_div = 0U;
                 CliControl_render_status(&app.cli, (CliStatusRenderParams){
                     .core            = &app.core,

@@ -59,7 +59,7 @@ static DWORD WINAPI win_audio_worker(LPVOID raw_arg) {
     (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 
     while (!atomic_load_explicit(&ctx->stop_requested, memory_order_acquire)) {
-        (void)WaitForSingleObject(ctx->audio_event, 15U);
+        (void)WaitForSingleObject(ctx->audio_event, 25U);
 
         if (atomic_load_explicit(&ctx->stop_requested, memory_order_acquire)) {
             break;
@@ -73,7 +73,7 @@ static DWORD WINAPI win_audio_worker(LPVOID raw_arg) {
             close_capture_device_now(ctx);
         }
 
-        /* 1. Drain completed 10 ms microphone capture blocks -> capture_ring */
+        /* 1. Drain completed 20 ms microphone capture blocks -> capture_ring */
         if (ctx->has_capture_hw) {
             for (size_t i = 0U; i < (size_t)UHURA_WINMM_BUF_COUNT; ++i) {
                 WAVEHDR *hdr = &ctx->in_hdrs[i];
@@ -91,15 +91,28 @@ static DWORD WINAPI win_audio_worker(LPVOID raw_arg) {
             }
         }
 
-        /* 2. Refill completed 10 ms speaker playback blocks <- playback_ring */
+        /* 2. Refill completed 20 ms speaker playback blocks with 2-frame (40 ms) cushion */
         if (ctx->has_playback_hw) {
             for (size_t i = 0U; i < (size_t)UHURA_WINMM_BUF_COUNT; ++i) {
                 WAVEHDR *hdr = &ctx->out_hdrs[i];
                 if ((hdr->dwFlags & WHDR_DONE) != 0U) {
+                    const uint16_t queued = SpscPcmRing_available_slots(&ctx->playback_ring).count;
+                    if (!ctx->playback_primed) {
+                        if (queued >= 2U) {
+                            ctx->playback_primed = true;
+                        }
+                    } else if (queued > 5U) {
+                        /* Gentle clock-drift trim: keep SPSC latency bounded <= 100 ms */
+                        PcmFrame_Owned discard = {0};
+                        (void)SpscPcmRing_pop_move(&ctx->playback_ring, &discard);
+                    }
+
                     PcmFrame_Owned play = {0};
-                    if (SpscPcmRing_pop_move(&ctx->playback_ring, &play) == RING_OK) {
+                    if (ctx->playback_primed &&
+                        (SpscPcmRing_pop_move(&ctx->playback_ring, &play) == RING_OK)) {
                         memcpy(ctx->out_pcm[i], play.samples, (size_t)UHURA_PCM_FRAME_BYTES);
                     } else {
+                        ctx->playback_primed = false;
                         memset(ctx->out_pcm[i], 0, (size_t)UHURA_PCM_FRAME_BYTES);
                     }
                     (void)waveOutWrite(ctx->wave_out, hdr, (UINT)sizeof(WAVEHDR));

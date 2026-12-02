@@ -14,10 +14,10 @@ static void *alsa_worker_entry(void *raw_arg) {
     (void)snd_pcm_prepare(cap_pcm);
     (void)snd_pcm_prepare(play_pcm);
 
-    /* Pre-fill 2 silent 10 ms periods on playback to prevent immediate startup EPIPE */
+    /* Pre-fill 3 silent 20 ms periods (60 ms) on playback to prevent startup EPIPE */
     PcmFrame_Owned silence = {0};
     PcmFrame_init_silence(&silence);
-    for (size_t pre = 0U; pre < 2U; ++pre) {
+    for (size_t pre = 0U; pre < 3U; ++pre) {
         (void)snd_pcm_writei(
             play_pcm,
             silence.samples,
@@ -26,7 +26,7 @@ static void *alsa_worker_entry(void *raw_arg) {
     }
 
     while (!atomic_load_explicit(&ctx->stop_requested, memory_order_acquire)) {
-        /* 1. Capture exactly 480 samples (10 ms @ 48 kHz) from microphone */
+        /* 1. Capture exactly UHURA_SAMPLES_PER_FRAME (20 ms @ 48 kHz) from microphone */
         PcmFrame_Owned cap_frame = {0};
         PcmFrame_init_silence(&cap_frame);
 
@@ -43,10 +43,25 @@ static void *alsa_worker_entry(void *raw_arg) {
         }
         (void)SpscPcmRing_push_move(&ctx->capture_ring, &cap_frame);
 
-        /* 2. Pop 480 samples from playback ring (or silence on underrun) -> speaker */
+        /* 2. Pop 1 frame from playback ring with 2-frame (40 ms) cushion & drift cap */
         PcmFrame_Owned play_frame = {0};
-        const RingStatus pop_st = SpscPcmRing_pop_move(&ctx->playback_ring, &play_frame);
-        if (pop_st != RING_OK) {
+        const uint16_t queued = SpscPcmRing_available_slots(&ctx->playback_ring).count;
+        if (!ctx->playback_primed) {
+            if (queued >= 2U) {
+                ctx->playback_primed = true;
+            }
+        } else if (queued > 5U) {
+            /* Gentle clock-drift trim: keep SPSC latency bounded <= 100 ms */
+            PcmFrame_Owned discard = {0};
+            (void)SpscPcmRing_pop_move(&ctx->playback_ring, &discard);
+        }
+
+        if (ctx->playback_primed) {
+            if (SpscPcmRing_pop_move(&ctx->playback_ring, &play_frame) != RING_OK) {
+                ctx->playback_primed = false;
+                PcmFrame_init_silence(&play_frame);
+            }
+        } else {
             PcmFrame_init_silence(&play_frame);
         }
 
@@ -82,7 +97,7 @@ NODISCARD static HalError open_alsa_stream(
     }
 
     const unsigned int latency_us =
-        (latency.ms < 15U) ? 30000U : (unsigned int)(latency.ms * 1000U);
+        (latency.ms < 40U) ? 80000U : (unsigned int)(latency.ms * 1000U);
 
     /*
      * snd_pcm_set_params configures 48 kHz S16 mono without calling

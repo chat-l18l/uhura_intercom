@@ -44,8 +44,9 @@ NODISCARD CodecError OpusEncoder_init(
     (void)opus_encoder_ctl(enc, OPUS_SET_BITRATE((opus_int32)params.bitrate.bps));
     (void)opus_encoder_ctl(enc, OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
     (void)opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(5));
+    (void)opus_encoder_ctl(enc, OPUS_SET_DTX(0));
     (void)opus_encoder_ctl(enc, OPUS_SET_INBAND_FEC((params.fec_mode == FEC_ENABLED) ? 1 : 0));
-    (void)opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC((params.fec_mode == FEC_ENABLED) ? 10 : 0));
+    (void)opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC((params.fec_mode == FEC_ENABLED) ? 15 : 0));
 
     ctx->is_initialized = true;
     return CODEC_OK;

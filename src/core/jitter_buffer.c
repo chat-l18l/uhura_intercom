@@ -114,8 +114,22 @@ NODISCARD JitterPushResult JitterBuffer_push_move(
             clear_all_slots(ctx);
             ctx->next_play_seq    = incoming_seq;
             ctx->highest_seq_seen = incoming_seq;
+            ctx->prefetch_ticks   = (SlotCount){ .count = 0U };
             ctx->consecutive_plc  = (SlotCount){ .count = 0U };
+            ctx->state            = (ctx->target_prefetch.count <= 1U)
+                                    ? JB_STATE_PLAYING
+                                    : JB_STATE_PREFETCHING;
             result = JITTER_PUSH_RESYNCED;
+        } else if ((ctx->state == JB_STATE_PLAYING) &&
+                   (ctx->occupied_count.count == 0U) &&
+                   (ctx->consecutive_plc.count > 0U)) {
+            /* Delayed Wi-Fi / 4G burst arrived after buffer ran dry:
+             * accept all queued frames and rebuild our target_prefetch cushion! */
+            ctx->consecutive_plc = (SlotCount){ .count = 0U };
+            if (!ctx->talk_end_marked && (ctx->target_prefetch.count > 1U)) {
+                ctx->state          = JB_STATE_PREFETCHING;
+                ctx->prefetch_ticks = (SlotCount){ .count = 0U };
+            }
         }
     }
 
@@ -149,7 +163,7 @@ NODISCARD JitterPushResult JitterBuffer_push_move(
     return result;
 }
 
-NODISCARD JitterPopStatus JitterBuffer_pop_10ms(
+NODISCARD JitterPopStatus JitterBuffer_pop_frame(
     JitterBuffer_Owned * restrict ctx,
     EncodedFrame_Owned * restrict out_frame
 ) {
@@ -169,6 +183,27 @@ NODISCARD JitterPopStatus JitterBuffer_pop_10ms(
             return JITTER_POP_SILENCE_IDLE;
         }
         ctx->state = JB_STATE_PLAYING;
+    }
+
+    /* High-Water Drift-Guard: if a large network pause dumped > high_water packets
+     * into the buffer at once, skip 1 oldest frame so latency gently returns < 200 ms. */
+    if (!ctx->talk_end_marked &&
+        (ctx->occupied_count.count > 1U) &&
+        (ctx->highest_seq_seen.num >= ctx->next_play_seq.num)) {
+        const uint32_t dyn_hw = (uint32_t)ctx->target_prefetch.count * 2U + 2U;
+        const uint32_t high_water = (dyn_hw > (uint32_t)UHURA_JITTER_HIGH_WATER)
+                                    ? dyn_hw
+                                    : (uint32_t)UHURA_JITTER_HIGH_WATER;
+        const uint32_t span = (ctx->highest_seq_seen.num - ctx->next_play_seq.num) + 1U;
+        if (span > high_water) {
+            const size_t drop_idx = seq_to_slot_index(ctx->next_play_seq);
+            if (ctx->slots[drop_idx].is_valid &&
+                (ctx->slots[drop_idx].seq.num == ctx->next_play_seq.num)) {
+                ctx->slots[drop_idx]      = (EncodedFrame_Owned){0};
+                ctx->occupied_count.count = (uint16_t)(ctx->occupied_count.count - 1U);
+            }
+            ctx->next_play_seq.num += 1U;
+        }
     }
 
     /* JB_STATE_PLAYING */
@@ -194,21 +229,24 @@ NODISCARD JitterPopStatus JitterBuffer_pop_10ms(
         return JITTER_POP_SILENCE_IDLE;
     }
 
-    /* Check if packet N+1 is already present so Opus can run in-band FEC! */
-    const SeqNum next_seq = { .num = cur_seq.num + 1U };
-    const size_t next_idx = seq_to_slot_index(next_seq);
-    if (ctx->slots[next_idx].is_valid && (ctx->slots[next_idx].seq.num == next_seq.num)) {
-        /* Copy N+1 for FEC recovery while keeping N+1 in its slot for the next 10 ms tick */
-        *out_frame = ctx->slots[next_idx];
-        ctx->next_play_seq.num   = cur_seq.num + 1U;
+    /* Case A: Later packets ARE already in the buffer (occupied_count > 0) -> real packet loss! */
+    if (ctx->occupied_count.count > 0U) {
+        const SeqNum next_seq = { .num = cur_seq.num + 1U };
+        const size_t next_idx = seq_to_slot_index(next_seq);
+        ctx->next_play_seq.num     = cur_seq.num + 1U;
         ctx->consecutive_plc.count = (uint16_t)(ctx->consecutive_plc.count + 1U);
-        return JITTER_POP_FEC_NEXT;
+
+        if (ctx->slots[next_idx].is_valid && (ctx->slots[next_idx].seq.num == next_seq.num)) {
+            /* Copy N+1 for Opus LBRR In-Band FEC recovery while keeping N+1 for next tick */
+            *out_frame = ctx->slots[next_idx];
+            return JITTER_POP_FEC_NEXT;
+        }
+        return JITTER_POP_MISSING_PLC;
     }
 
-    /* Neither N nor N+1 available: emit bounded PLC, then return to IDLE */
+    /* Case B: Buffer temporarily empty (Wi-Fi / 4G burst stall OR sender vanished without TALK_END).
+     * Hold next_play_seq steady so arriving delayed packets are NOT discarded as late! */
     ctx->consecutive_plc.count = (uint16_t)(ctx->consecutive_plc.count + 1U);
-    ctx->next_play_seq.num     = cur_seq.num + 1U;
-
     if (ctx->consecutive_plc.count > ctx->max_plc_frames.count) {
         JitterBuffer_reset(ctx);
         return JITTER_POP_SILENCE_IDLE;

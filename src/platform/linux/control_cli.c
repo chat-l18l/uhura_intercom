@@ -113,7 +113,9 @@ void CliControl_render_status(const CliControl_Owned *ctx, CliStatusRenderParams
         }
     } else if (st == DUPLEX_STATE_AUTO_REPLY_TX) {
         const uint16_t rem_ticks = DuplexGate_auto_reply_remaining(&params.core->duplex_gate).count;
-        const unsigned int rem_s = (unsigned int)((rem_ticks + 99U) / 100U);
+        const unsigned int rem_s =
+            (unsigned int)((rem_ticks + (uint16_t)(UHURA_FRAMES_PER_SECOND - 1U)) /
+                           (uint16_t)UHURA_FRAMES_PER_SECOND);
         (void)snprintf(
             state_buf,
             sizeof(state_buf),

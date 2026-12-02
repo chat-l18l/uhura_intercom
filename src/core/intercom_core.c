@@ -1158,7 +1158,7 @@ void IntercomCore_on_rx_datagram(
     });
 }
 
-void IntercomCore_tick_10ms(
+void IntercomCore_tick_frame(
     IntercomCore_Owned * restrict ctx,
     IntercomTickParams params,
     PcmFrame_Owned * restrict out_speaker_pcm
@@ -1187,7 +1187,7 @@ void IntercomCore_tick_10ms(
         }
 
         EncodedFrame_Owned popped = {0};
-        const JitterPopStatus pop_status = JitterBuffer_pop_10ms(&slot->jitter, &popped);
+        const JitterPopStatus pop_status = JitterBuffer_pop_frame(&slot->jitter, &popped);
 
         PcmFrame_Owned decoded_pcm = {0};
         CodecError dec_err = CODEC_ERR_DECODE_FAILED;
@@ -1233,7 +1233,7 @@ void IntercomCore_tick_10ms(
 
     /* 2. Condition incoming microphone frame (150 Hz High-Pass + Normal/Far-Field AGC) */
     PcmFrame_Owned conditioned_mic = PcmFrame_from_slice(params.mic_pcm);
-    AudioDsp_process_capture_10ms(&ctx->audio_dsp, PcmFrame_loan_mut(&conditioned_mic));
+    AudioDsp_process_capture(&ctx->audio_dsp, PcmFrame_loan_mut(&conditioned_mic));
 
     /* 3. Run PTT / Auto-Reply DuplexGate */
     PcmFrame_init_silence(out_speaker_pcm);
@@ -1244,7 +1244,7 @@ void IntercomCore_tick_10ms(
     const bool is_auto_reply_before =
         (DuplexGate_state(&ctx->duplex_gate) == DUPLEX_STATE_AUTO_REPLY_TX);
 
-    const bool should_transmit = DuplexGate_process_10ms(
+    const bool should_transmit = DuplexGate_process_frame(
         &ctx->duplex_gate,
         (DuplexAudioFrameParams){
             .far_end_speaker_in = PcmFrame_loan(&mixed_rx),
@@ -1255,7 +1255,7 @@ void IntercomCore_tick_10ms(
     );
 
     /* Apply User Volume or 100% Emergency Override to speaker output */
-    AudioDsp_process_playback_10ms(&ctx->audio_dsp, PcmFrame_loan_mut(out_speaker_pcm));
+    AudioDsp_process_playback(&ctx->audio_dsp, PcmFrame_loan_mut(out_speaker_pcm));
 
     /* Determine exclusive recipient mask (30s Care-Listen ONLY goes to authorized_listener!) */
     TargetPeerMask tx_recipients = ctx->selected_targets;

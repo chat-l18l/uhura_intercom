@@ -114,7 +114,7 @@ We hoeven het wiel niet opnieuw uit te vinden; twee eerdere eigen projecten leve
 Elke fase heeft een heldere afbakening, een eigen kort detail-ontwerp vooraf, en een concrete praktijktest voordat we naar de volgende fase gaan:
 
 ### Fase 1 — Pure C23 Kern, "Roep & 30s Luisteren" & Linux Intercom *(Voltooid ✅)*
-- **Opgeleverd:** Platform-vrije `src/core/` (Opus 48 kHz 10 ms, `'UHUR'` protocol met `ChallengeNonce`, lokale meervoudige mantelzorger-autorisatie `allow_listen = 1, 4` met 1-op-1 retour-exclusiviteit, Far-Field AGC + 150 Hz High-Pass + Nood-Volume Override, jitterbuffer met FEC/PLC, PTT + 30s `DuplexGate`), Linux ALSA/UDP app en 7 CTest unit-testsuites. Bouwtijd: ~2 seconden.
+- **Opgeleverd:** Platform-vrije `src/core/` (Opus `48 kHz` `20 ms` / `50 pkt/s` @ `36 kbps` met LBRR FEC, `'UHUR'` protocol met `ChallengeNonce`, lokale meervoudige mantelzorger-autorisatie `allow_listen` met 1-op-1 retour-exclusiviteit, Far-Field AGC + 150 Hz High-Pass + Nood-Volume Override, zelfherstellende `80 ms` Wi-Fi/4G jitterbuffer met FEC/PLC & burst-recovery, PTT + 30s `DuplexGate`), Linux ALSA/UDP app en deterministische CTest unit-testsuites. Bouwtijd: ~2 seconden.
 
 ### Fase 2a — Native Windows 11 Client (`uhura.exe`) *(Voltooid ✅)*
 - **Opgeleverd:** Losse standalone Windows 11 GUI-executable (`build-win/uhura.exe`, ~955 KB incl. statische `libopus` + *Monocypher*, `0` externe DLL's, on-demand microfoonopening tegen AV false-positives, gecross-compiled via `pixi run build-win`), met dubbelgebufferd Win32 knoppen- en LED-paneel, `[Kopieer Code]` knop en gebruikershandleiding ([HANDLEIDING_VOOR_ZUS.md](./HANDLEIDING_VOOR_ZUS.md)). Alle 11 `.exe` unit-testsuites draaien en slagen native op Windows 11.

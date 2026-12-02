@@ -9,13 +9,13 @@
  * States:
  * - DUPLEX_STATE_LISTENING:      Speaker active, mic muted.
  * - DUPLEX_STATE_TRANSMITTING:   Manual PTT held; speaker muted, mic hot.
- * - DUPLEX_STATE_HANGOVER:       30 ms room-reverb mute after PTT release.
+ * - DUPLEX_STATE_HANGOVER:       40 ms room-reverb mute after PTT release.
  * - DUPLEX_STATE_AUTO_REPLY_TX:  Bounded 30s Care-Listen window; plays short
  *   pre-open tone first (while mic still muted so +24 dB AGC never echoes its
- *   own chime!), then mutes speaker and streams mic for <= 3000 ticks (30.0 s).
+ *   own chime!), then mutes speaker and streams mic for <= 1500 ticks (30.0 s).
  * ========================================================================= */
 enum {
-    UHURA_DEFAULT_HANGOVER_FRAMES = 3U /* 30 ms cooldown after releasing PTT */
+    UHURA_DEFAULT_HANGOVER_FRAMES = 2U /* 2 * 20 ms = 40 ms cooldown after releasing PTT */
 };
 
 typedef enum {
@@ -91,10 +91,10 @@ void DuplexGate_trigger_incoming_chime(DuplexGate_Owned *ctx);
 void DuplexGate_trigger_care_alert_chime(DuplexGate_Owned *ctx);
 
 /*
- * Processes one 10 ms (480-sample) audio tick.
+ * Processes one 20 ms (UHURA_SAMPLES_PER_FRAME) audio tick.
  * Returns true if tx_mic_out contains active audio to be encoded and transmitted.
  */
-NODISCARD bool DuplexGate_process_10ms(
+NODISCARD bool DuplexGate_process_frame(
     DuplexGate_Owned *ctx,
     DuplexAudioFrameParams params
 );

@@ -18,28 +18,34 @@
  * Compile-Time System Constants & Proofs (Rule 1 & Rule 5)
  * ========================================================================= */
 enum {
-    UHURA_SAMPLE_RATE_HZ       = 48000U,
-    UHURA_SAMPLES_PER_FRAME    = 480U,   /* 10 ms @ 48 kHz mono */
-    UHURA_PCM_FRAME_BYTES      = 960U,   /* 480 * sizeof(int16_t) */
-    UHURA_MAX_OPUS_BYTES       = 256U,
-    UHURA_WIRE_HEADER_BYTES    = 20U,    /* v1 cleartext header */
-    UHURA_WIRE_V2_OUTER_BYTES  = 12U,    /* v2 masked [SenderId32(4B) + Counter(8B)] */
-    UHURA_WIRE_V2_INNER_BYTES  = 16U,    /* v2 encrypted inner header */
-    UHURA_WIRE_V2_MAC_BYTES    = 16U,    /* v2 128-bit Poly1305 tag */
-    UHURA_WIRE_V2_MIN_BYTES    = 44U,    /* 12 + 16 + 0 + 16 bytes */
-    UHURA_WIRE_V2_MAX_BYTES    = 300U,   /* 12 + 16 + 256 + 16 bytes */
-    UHURA_MAX_WIRE_BYTES       = 300U,   /* Holds both v1 (<=276B) and v2 (44..300B) */
-    UHURA_MAX_PEERS            = 16U,
-    UHURA_MAX_RX_STREAMS       = 4U,
-    UHURA_JITTER_CAPACITY      = 32U,    /* Power-of-two: 320 ms max window */
-    UHURA_SPSC_RING_CAPACITY   = 16U,    /* Power-of-two: 160 ms audio ring */
-    UHURA_STATION_NAME_MAX     = 24U,
-    UHURA_CHALLENGE_NONCE_BYTES = 8U,    /* 64-bit anti-replay challenge */
-    UHURA_CARE_LISTEN_MAX_TICKS = 3000U  /* Hard 30.0 s cap (3000 * 10 ms) */
+    UHURA_SAMPLE_RATE_HZ        = 48000U,
+    UHURA_FRAME_DURATION_MS     = 20U,
+    UHURA_FRAMES_PER_SECOND     = 50U,
+    UHURA_SAMPLES_PER_FRAME     = 960U,   /* 20 ms @ 48 kHz mono (50 pkt/s Sweet Spot) */
+    UHURA_PCM_FRAME_BYTES       = 1920U,  /* 960 * sizeof(int16_t) */
+    UHURA_MAX_OPUS_BYTES        = 256U,
+    UHURA_WIRE_HEADER_BYTES     = 20U,    /* v1 cleartext header */
+    UHURA_WIRE_V2_OUTER_BYTES   = 12U,    /* v2 masked [SenderId32(4B) + Counter(8B)] */
+    UHURA_WIRE_V2_INNER_BYTES   = 16U,    /* v2 encrypted inner header */
+    UHURA_WIRE_V2_MAC_BYTES     = 16U,    /* v2 128-bit Poly1305 tag */
+    UHURA_WIRE_V2_MIN_BYTES     = 44U,    /* 12 + 16 + 0 + 16 bytes */
+    UHURA_WIRE_V2_MAX_BYTES     = 300U,   /* 12 + 16 + 256 + 16 bytes */
+    UHURA_MAX_WIRE_BYTES        = 300U,   /* Holds both v1 (<=276B) and v2 (44..300B) */
+    UHURA_MAX_PEERS             = 16U,
+    UHURA_MAX_RX_STREAMS        = 4U,
+    UHURA_JITTER_CAPACITY       = 32U,    /* Power-of-two: 640 ms max Wi-Fi/4G window */
+    UHURA_SPSC_RING_CAPACITY    = 16U,    /* Power-of-two: 320 ms audio ring */
+    UHURA_STATION_NAME_MAX      = 24U,
+    UHURA_CHALLENGE_NONCE_BYTES = 8U,     /* 64-bit anti-replay challenge */
+    UHURA_CARE_LISTEN_MAX_TICKS = 1500U   /* Hard 30.0 s cap (1500 * 20 ms) */
 };
 
-static_assert(UHURA_SAMPLES_PER_FRAME * 100U == UHURA_SAMPLE_RATE_HZ,
-              "UHURA_SAMPLES_PER_FRAME must represent exactly 10 ms at 48 kHz");
+static_assert(UHURA_FRAME_DURATION_MS * UHURA_FRAMES_PER_SECOND == 1000U,
+              "Frame duration and frame rate must multiply to 1000 ms");
+static_assert(UHURA_SAMPLES_PER_FRAME * UHURA_FRAMES_PER_SECOND == UHURA_SAMPLE_RATE_HZ,
+              "UHURA_SAMPLES_PER_FRAME must match UHURA_FRAME_DURATION_MS at 48 kHz");
+static_assert(UHURA_CARE_LISTEN_MAX_TICKS == (30U * UHURA_FRAMES_PER_SECOND),
+              "Care-Listen cap must equal exactly 30.0 seconds");
 static_assert(UHURA_PCM_FRAME_BYTES == UHURA_SAMPLES_PER_FRAME * sizeof(int16_t),
               "PCM byte size must match 16-bit mono samples per frame");
 static_assert(UHURA_WIRE_V2_MIN_BYTES ==

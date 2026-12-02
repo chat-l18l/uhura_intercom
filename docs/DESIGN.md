@@ -15,11 +15,11 @@ We bouwen een deterministisch, low-latency **Push-to-Talk (PTT) intercomsysteem*
    - Elke post heeft een vast `StationId` (`1..16`, bijv. *Brug*, *Machinekamer*, *Kantine*, *Ziekenboeg*) en een statische lijst van bekende peers (`IP:poort` op LAN of WireGuard `wg0`).
    - De spreker kiest **1, 2 of meer bestemmingen** (via een `TargetPeerMask` bitmask, inclusief *All-Call / Omroep*) en drukt op de PTT-knop.
    - Audio wordt **één keer** naar Opus geëncodeerd en als kleine UDP-unicast pakketten naar elke geselecteerde post verstuurd (geen multicast nodig, werkt 100% over WireGuard zonder MTU-fragmentatie).
-2. **Vast Low-Latency Audioprofiel:**
+2. **Vast Wi-Fi / 4G Audioprofiel (`20 ms` Sweet Spot):**
    - **Sample rate:** `48.000 Hz`, **Mono** (`1` kanaal), `16-bit signed PCM` (`int16_t`).
-   - **Framegrootte:** `10 ms` (`480` samples per pakket, `100` pakketten/s tijdens spreken).
-   - **Codec:** `libopus` (`OPUS_APPLICATION_VOIP`, ~`32 kbps`, in-band FEC + Packet Loss Concealment).
-   - **Eind-tot-eind latentiebudget (LAN / snelle WireGuard):** ~`25–45 ms` (10 ms capture + <1 ms Opus + netwerk + 10–20 ms jitterbuffer + 10 ms playout).
+   - **Framegrootte:** `20 ms` (`960` samples per pakket, `50` pakketten/s tijdens spreken — halveert Wi-Fi airtime-arbitraties t.o.v. `10 ms`).
+   - **Codec:** `libopus` (`OPUS_APPLICATION_VOIP`, `36 kbps`, actieve LBRR in-band FEC bij `15%` loss-headroom + Packet Loss Concealment).
+   - **Eind-tot-eind latentiebudget (Wi-Fi / WAN / 4G):** ~`140–160 ms` (`20 ms` capture + `<1 ms` Opus + netwerk + `80 ms` zelfherstellende `4`-frame jitterbuffer + `40 ms` speaker SPSC/DMA prefill).
 3. **Fase 1 = Half-Duplex PTT, Fase 2 = Full-Duplex + Echo Cancellation (AEC):**
    - In Fase 1 voorkomt een deterministische **PTT Duplex-Gate** akoestisch rondzingen op open speaker + microfoon zonder AEC.
    - De interne signaalpijplijn is al exact zó gesneden (synchrone `10 ms` speaker-referentie + microfoon-capture poort) dat we in Fase 2 een AEC-module kunnen inpluggen zonder de architectuur open te breken.

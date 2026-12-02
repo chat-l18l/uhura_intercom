@@ -41,14 +41,14 @@ NODISCARD VolumePercent AudioDsp_effective_volume(const AudioDsp_Owned *ctx);
 void AudioDsp_set_playback_gain_mode(AudioDsp_Owned *ctx, PlaybackGainMode mode);
 NODISCARD PlaybackGainMode AudioDsp_playback_gain_mode(const AudioDsp_Owned *ctx);
 
-/* Conditions 10 ms (480 samples) of microphone audio in-place */
-void AudioDsp_process_capture_10ms(
+/* Conditions one 20 ms frame (UHURA_SAMPLES_PER_FRAME) of microphone audio in-place */
+void AudioDsp_process_capture(
     AudioDsp_Owned *ctx,
     PcmMonoSliceMut_Loaned mic_inout
 );
 
-/* Scales 10 ms (480 samples) of speaker audio with User or Emergency Override volume */
-void AudioDsp_process_playback_10ms(
+/* Scales one 20 ms frame (UHURA_SAMPLES_PER_FRAME) of speaker audio */
+void AudioDsp_process_playback(
     const AudioDsp_Owned *ctx,
     PcmMonoSliceMut_Loaned speaker_inout
 );

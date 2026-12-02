@@ -209,6 +209,7 @@ typedef struct {
     pthread_t         worker_thread;
     atomic_bool       stop_requested;
     AudioBackendMode  mode;
+    bool              playback_primed;
     bool              thread_started;
     bool              is_open;
 } AudioHal_Owned;

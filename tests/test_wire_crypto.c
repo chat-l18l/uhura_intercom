@@ -389,9 +389,9 @@ NODISCARD static int test_dynamic_nodes_care_listen_and_dos(void) {
 
     uint16_t max_ma_speaker_peak = 0U;
     for (uint32_t f = 0U; f < 10U; ++f) {
-        now.us += 10000ULL;
+        now.us += 20000ULL;
         fill_sine_frame(&mic_tone, f);
-        IntercomCore_tick_10ms(&zolder, (IntercomTickParams){
+        IntercomCore_tick_frame(&zolder, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&mic_tone),
             .now     = now
         }, &spk_out);
@@ -409,7 +409,7 @@ NODISCARD static int test_dynamic_nodes_care_listen_and_dos(void) {
 
         deliver_encrypted_outbox(&zolder, zolder_slot_ma, &ma, now, NULL);
 
-        IntercomCore_tick_10ms(&ma, (IntercomTickParams){
+        IntercomCore_tick_frame(&ma, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&silence),
             .now     = now
         }, &spk_out);
@@ -439,9 +439,9 @@ NODISCARD static int test_dynamic_nodes_care_listen_and_dos(void) {
     size_t return_pkts_to_zolder = 0U;
     size_t return_pkts_to_zus    = 0U;
     for (uint32_t f = 0U; f < 20U; ++f) {
-        now.us += 10000ULL;
+        now.us += 20000ULL;
         fill_sine_frame(&mic_tone, 100U + f);
-        IntercomCore_tick_10ms(&ma, (IntercomTickParams){
+        IntercomCore_tick_frame(&ma, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&mic_tone),
             .now     = now
         }, &spk_out);
@@ -464,7 +464,7 @@ NODISCARD static int test_dynamic_nodes_care_listen_and_dos(void) {
             }
         }
 
-        IntercomCore_tick_10ms(&zolder, (IntercomTickParams){
+        IntercomCore_tick_frame(&zolder, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&silence),
             .now     = now
         }, &spk_out);

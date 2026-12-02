@@ -17,11 +17,17 @@
  * - Starts immediately with ZERO config (defaults to kring="thuis", port=4711),
  *   or reads optional uhura.txt next to uhura.exe.
  * ========================================================================= */
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+  #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002U
+#endif
+
 enum {
     WIN_UI_WIDTH      = 470,
     WIN_UI_HEIGHT     = 542,
     WIN_TIMER_ID      = 1U,
-    WIN_TIMER_MS      = 5U,
+    WIN_TIMER_MS      = 20U, /* Fallback during Win32 title-bar drag modal loop */
+    WIN_POLL_TIMER_MS = 4U,  /* High-resolution waitable timer wakeup */
+    WIN_FRAME_STEP_US = (uint64_t)UHURA_FRAME_DURATION_MS * 1000ULL,
     MAX_CONFIG_ITEMS  = 16U,
     KRING_STR_MAX     = 48U,
     SERVER_SPEC_MAX   = 128U
@@ -57,6 +63,8 @@ typedef struct {
     KringKeyring_Owned      keyring;
     WinAudioHal_Owned       audio;
     HWND                  hwnd;
+    HANDLE                tick_timer_event;
+    WSAEVENT              net_rx_event;
     HFONT                 font_title;
     HFONT                 font_body;
     HFONT                 font_bold;
@@ -399,7 +407,8 @@ static void fill_win_synth_mic(WinAppRuntime_Owned *app, PcmFrame_Owned *out_mic
             out_mic->samples[i] = WIN_SINE_32[(app->synth_phase_q32 >> 27U) & 0x1FU];
             app->synth_phase_q32 += 39370534U;
         }
-    } else if ((st == DUPLEX_STATE_AUTO_REPLY_TX) && ((app->synth_ticks % 100U) < 8U)) {
+    } else if ((st == DUPLEX_STATE_AUTO_REPLY_TX) &&
+               ((app->synth_ticks % (uint32_t)UHURA_FRAMES_PER_SECOND) < 4U)) {
         for (size_t i = 0U; i < (size_t)UHURA_SAMPLES_PER_FRAME; ++i) {
             out_mic->samples[i] =
                 (int16_t)(WIN_SINE_32[(app->synth_phase_q32 >> 27U) & 0x1FU] >> 3);
@@ -485,8 +494,10 @@ static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owne
             (void)snprintf(status_line, sizeof(status_line), "MICROFOON AAN — SPREEK NU");
         }
     } else if (st == DUPLEX_STATE_AUTO_REPLY_TX) {
-        const uint16_t ticks    = DuplexGate_auto_reply_remaining(&app->core.duplex_gate).count;
-        const unsigned int secs = (unsigned int)((ticks + 99U) / 100U);
+        const uint16_t ticks = DuplexGate_auto_reply_remaining(&app->core.duplex_gate).count;
+        const unsigned int secs =
+            (unsigned int)((ticks + (uint16_t)(UHURA_FRAMES_PER_SECOND - 1U)) /
+                           (uint16_t)UHURA_FRAMES_PER_SECOND);
         (void)snprintf(status_line, sizeof(status_line), "MIC OPEN (%u sec) — LUISTERT MEE", secs);
     } else {
         (void)snprintf(status_line, sizeof(status_line), "KLAAR OM TE LUISTEREN");
@@ -883,10 +894,10 @@ static void on_periodic_timer(HWND hwnd, WinAppRuntime_Owned *app) {
     const bool mic_should_be_open = DuplexGate_is_mic_hot(&app->core.duplex_gate);
     WinAudioHal_set_mic_active(&app->audio, mic_should_be_open);
 
-    /* 3. Run exact 10.00 ms audio ticks locked to QueryPerformanceCounter */
+    /* 3. Run exact 20.00 ms audio ticks locked to QueryPerformanceCounter */
     size_t ticks_ran = 0U;
     while ((now.us >= app->next_tick_us) && (ticks_ran < 4U)) {
-        app->next_tick_us += 10000ULL;
+        app->next_tick_us += (uint64_t)WIN_FRAME_STEP_US;
         ticks_ran += 1U;
 
         PcmFrame_Owned mic_frame = {0};
@@ -897,7 +908,7 @@ static void on_periodic_timer(HWND hwnd, WinAppRuntime_Owned *app) {
         }
 
         PcmFrame_Owned spk_frame = {0};
-        IntercomCore_tick_10ms(
+        IntercomCore_tick_frame(
             &app->core,
             (IntercomTickParams){ .mic_pcm = PcmFrame_loan(&mic_frame), .now = now },
             &spk_frame
@@ -917,25 +928,27 @@ static void on_periodic_timer(HWND hwnd, WinAppRuntime_Owned *app) {
         WinLanDiscovery_broadcast_beacons(&app->discovery, make_win_beacon_params(app));
     }
 
-    /* 5. Periodic Switchboard keepalive / Dual-VPS failover check */
-    app->sb_tick_div += 1U;
-    if ((app->sb_tick_div >= 100U) && SwitchboardClient_has_servers(&app->sb_client)) {
-        app->sb_tick_div = 0U;
-        SwitchboardClient_tick(&app->sb_client, (SbClientTickParams){
-            .nonces = win_draw_sb_nonces(),
-            .now    = now
-        });
-        win_drain_tx(app);
+    if (ticks_ran > 0U) {
+        /* 5. Periodic Switchboard keepalive / Dual-VPS failover check (~500 ms) */
+        app->sb_tick_div += (uint32_t)ticks_ran;
+        if ((app->sb_tick_div >= 25U) && SwitchboardClient_has_servers(&app->sb_client)) {
+            app->sb_tick_div = 0U;
+            SwitchboardClient_tick(&app->sb_client, (SbClientTickParams){
+                .nonces = win_draw_sb_nonces(),
+                .now    = now
+            });
+            win_drain_tx(app);
+        }
+
+        app->ui_refresh_div += (uint32_t)ticks_ran;
+        if (app->ui_refresh_div >= 5U) {
+            app->ui_refresh_div = 0U;
+            (void)InvalidateRect(hwnd, NULL, FALSE);
+        }
     }
 
-    if ((now.us > app->next_tick_us) && ((now.us - app->next_tick_us) > 50000ULL)) {
-        app->next_tick_us = now.us + 10000ULL;
-    }
-
-    app->ui_refresh_div += 1U;
-    if (app->ui_refresh_div >= 16U) {
-        app->ui_refresh_div = 0U;
-        (void)InvalidateRect(hwnd, NULL, FALSE);
+    if ((now.us > app->next_tick_us) && ((now.us - app->next_tick_us) > 100000ULL)) {
+        app->next_tick_us = now.us + (uint64_t)WIN_FRAME_STEP_US;
     }
 }
 
@@ -1294,7 +1307,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         app.primary_kring
     );
 
-    app.next_tick_us = win_monotonic_us(&app).us + 10000ULL;
+    app.next_tick_us   = win_monotonic_us(&app).us + (uint64_t)WIN_FRAME_STEP_US;
+    app.net_rx_event   = WSA_INVALID_EVENT;
 
     app.hwnd = CreateWindowExW(
         0U,
@@ -1316,19 +1330,92 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         (void)timeEndPeriod(1U);
         WinLanDiscovery_close(&app.discovery);
         WinUdpTransport_close(&app.udp);
+        SwitchboardClient_wipe(&app.sb_client);
         IntercomCore_wipe(&app.core);
         KringKeyring_wipe(&app.keyring);
         return 1;
+    }
+
+    /* High-resolution kernel timer (< 0.5 ms jitter) + immediate Winsock RX wakeup */
+    app.tick_timer_event = CreateWaitableTimerExW(
+        NULL,
+        NULL,
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+        TIMER_ALL_ACCESS
+    );
+    if (app.tick_timer_event == NULL) {
+        app.tick_timer_event = CreateWaitableTimerW(NULL, FALSE, NULL);
+    }
+    if (app.tick_timer_event != NULL) {
+        LARGE_INTEGER due_now;
+        due_now.QuadPart = -10000LL; /* First wakeup in 1 ms */
+        (void)SetWaitableTimer(
+            app.tick_timer_event,
+            &due_now,
+            (LONG)WIN_POLL_TIMER_MS,
+            NULL,
+            NULL,
+            FALSE
+        );
+    }
+
+    app.net_rx_event = WSACreateEvent();
+    if (app.net_rx_event != WSA_INVALID_EVENT) {
+        (void)WSAEventSelect(app.udp.sock.handle, app.net_rx_event, FD_READ);
     }
 
     (void)SetTimer(app.hwnd, (UINT_PTR)WIN_TIMER_ID, (UINT)WIN_TIMER_MS, NULL);
     (void)ShowWindow(app.hwnd, nCmdShow);
     (void)UpdateWindow(app.hwnd);
 
-    MSG msg;
-    while (GetMessageW(&msg, NULL, 0U, 0U) > 0) {
-        (void)TranslateMessage(&msg);
-        (void)DispatchMessageW(&msg);
+    bool win_running = true;
+    while (win_running) {
+        MSG msg;
+        while (PeekMessageW(&msg, NULL, 0U, 0U, PM_REMOVE) != 0) {
+            if (msg.message == WM_QUIT) {
+                win_running = false;
+                break;
+            }
+            (void)TranslateMessage(&msg);
+            (void)DispatchMessageW(&msg);
+        }
+        if (!win_running) {
+            break;
+        }
+
+        on_periodic_timer(app.hwnd, &app);
+
+        HANDLE wait_handles[2];
+        DWORD handle_count = 0U;
+        if (app.tick_timer_event != NULL) {
+            wait_handles[handle_count++] = app.tick_timer_event;
+        }
+        if ((app.net_rx_event != WSA_INVALID_EVENT) && (app.net_rx_event != NULL)) {
+            wait_handles[handle_count++] = app.net_rx_event;
+        }
+
+        const DWORD wr = MsgWaitForMultipleObjects(
+            handle_count,
+            (handle_count > 0U) ? wait_handles : NULL,
+            FALSE,
+            10U,
+            QS_ALLINPUT
+        );
+        if ((app.net_rx_event != WSA_INVALID_EVENT) && (app.net_rx_event != NULL) &&
+            (wr < ((DWORD)WAIT_OBJECT_0 + handle_count))) {
+            (void)WSAResetEvent(app.net_rx_event);
+        }
+    }
+
+    if (app.net_rx_event != WSA_INVALID_EVENT) {
+        (void)WSAEventSelect(app.udp.sock.handle, NULL, 0);
+        (void)WSACloseEvent(app.net_rx_event);
+        app.net_rx_event = WSA_INVALID_EVENT;
+    }
+    if (app.tick_timer_event != NULL) {
+        (void)CancelWaitableTimer(app.tick_timer_event);
+        (void)CloseHandle(app.tick_timer_event);
+        app.tick_timer_event = NULL;
     }
 
     if ((app.held_button != HELD_BTN_NONE) || app.space_ptt_held) {

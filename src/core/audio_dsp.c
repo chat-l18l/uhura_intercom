@@ -96,7 +96,7 @@ NODISCARD PlaybackGainMode AudioDsp_playback_gain_mode(const AudioDsp_Owned *ctx
     return ctx->playback_gain_mode;
 }
 
-void AudioDsp_process_capture_10ms(
+void AudioDsp_process_capture(
     AudioDsp_Owned *ctx,
     PcmMonoSliceMut_Loaned mic_inout
 ) {
@@ -171,7 +171,7 @@ void AudioDsp_process_capture_10ms(
     }
 }
 
-void AudioDsp_process_playback_10ms(
+void AudioDsp_process_playback(
     const AudioDsp_Owned *ctx,
     PcmMonoSliceMut_Loaned speaker_inout
 ) {

@@ -146,15 +146,15 @@ int main(void) {
 
     int64_t ma_beneden_unauth_spk = 0;
     for (size_t t = 0U; t < 6U; ++t) {
-        sim_us += 10000ULL;
+        sim_us += 20000ULL;
         const MonotonicTimeUs now = { .us = sim_us };
         PcmFrame_Owned spk = {0};
-        IntercomCore_tick_10ms(&buurman, (IntercomTickParams){
+        IntercomCore_tick_frame(&buurman, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&loud_voice), .now = now
         }, &spk);
         route_network(nodes, now, NULL);
 
-        IntercomCore_tick_10ms(&ma_beneden, (IntercomTickParams){
+        IntercomCore_tick_frame(&ma_beneden, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&silence), .now = now
         }, &spk);
         ma_beneden_unauth_spk += abs_energy(&spk);
@@ -189,19 +189,19 @@ int main(void) {
 
     int64_t ma_beneden_emerg_spk = 0;
     for (size_t t = 0U; t < 8U; ++t) {
-        sim_us += 10000ULL;
+        sim_us += 20000ULL;
         const MonotonicTimeUs now = { .us = sim_us };
         PcmFrame_Owned spk_e = {0}, spk_b = {0}, spk_u = {0};
 
-        IntercomCore_tick_10ms(&edwin, (IntercomTickParams){
+        IntercomCore_tick_frame(&edwin, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&loud_voice), .now = now
         }, &spk_e);
         route_network(nodes, now, NULL);
 
-        IntercomCore_tick_10ms(&ma_beneden, (IntercomTickParams){
+        IntercomCore_tick_frame(&ma_beneden, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&quiet_hiss), .now = now
         }, &spk_b);
-        IntercomCore_tick_10ms(&ma_boven, (IntercomTickParams){
+        IntercomCore_tick_frame(&ma_boven, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&faint_knock), .now = now
         }, &spk_u);
 
@@ -222,7 +222,7 @@ int main(void) {
     TEST_CHECK(DuplexGate_is_mic_hot(&ma_beneden.duplex_gate));
     TEST_CHECK(DuplexGate_is_mic_hot(&ma_boven.duplex_gate));
 
-    /* Run 42 ticks (12 pre-chime + 25 active listen + 5 drain):
+    /* Run 38 ticks (6 pre-chime + 25 active listen + 7 drain):
      * - Edwin MUST hear the boosted knocking from Upstairs (#3)!
      * - Audible room detection MUST flag Upstairs (#3) and NOT empty Downstairs (#2)!
      * - Buurman (#4) MUST hear ZERO audio! */
@@ -231,23 +231,23 @@ int main(void) {
     bool upstairs_flagged_audible   = false;
     bool downstairs_flagged_audible = false;
 
-    for (size_t t = 0U; t < 42U; ++t) {
-        sim_us += 10000ULL;
+    for (size_t t = 0U; t < 38U; ++t) {
+        sim_us += 20000ULL;
         const MonotonicTimeUs now = { .us = sim_us };
         PcmFrame_Owned spk_e = {0}, spk_b = {0}, spk_u = {0}, spk_n = {0};
 
-        IntercomCore_tick_10ms(&ma_beneden, (IntercomTickParams){
+        IntercomCore_tick_frame(&ma_beneden, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&quiet_hiss), .now = now
         }, &spk_b);
-        IntercomCore_tick_10ms(&ma_boven, (IntercomTickParams){
+        IntercomCore_tick_frame(&ma_boven, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&faint_knock), .now = now
         }, &spk_u);
         route_network(nodes, now, NULL);
 
-        IntercomCore_tick_10ms(&edwin, (IntercomTickParams){
+        IntercomCore_tick_frame(&edwin, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&silence), .now = now
         }, &spk_e);
-        IntercomCore_tick_10ms(&buurman, (IntercomTickParams){
+        IntercomCore_tick_frame(&buurman, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&silence), .now = now
         }, &spk_n);
 

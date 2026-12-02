@@ -278,9 +278,9 @@ int main(void) {
     size_t punched_hb_pkts    = 0U;
 
     for (uint32_t f = 0U; f < 8U; ++f) {
-        now.us += 10000ULL;
+        now.us += 20000ULL;
         fill_test_tone(&mic_pcm, f);
-        IntercomCore_tick_10ms(&zus.core, (IntercomTickParams){
+        IntercomCore_tick_frame(&zus.core, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&mic_pcm),
             .now     = now
         }, &spk_out);
@@ -336,7 +336,7 @@ int main(void) {
             }
         }
 
-        IntercomCore_tick_10ms(&ma.core, (IntercomTickParams){
+        IntercomCore_tick_frame(&ma.core, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&silence),
             .now     = now
         }, &spk_out);
@@ -355,7 +355,7 @@ int main(void) {
     /* 4. Tier 2 — Simultaneous Hole-Punch Succeeds!
      *    Ma's direct HEARTBEAT reaches Zus from ma.wan_ep -> Zus promotes Ma to SB_PATH_DIRECT_WAN! */
     now.us += 5100000ULL;
-    IntercomCore_tick_10ms(&ma.core, (IntercomTickParams){
+    IntercomCore_tick_frame(&ma.core, (IntercomTickParams){
         .mic_pcm = PcmFrame_loan(&silence),
         .now     = now
     }, &spk_out);

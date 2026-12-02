@@ -32,7 +32,7 @@ Omdat een microfoon op afstand kunnen openen extreem gevoelig ligt, gelden vier 
    - De terugkerende audio tijdens die 30 seconden wordt **uitsluitend** versleuteld en geadresseerd aan die éne geautoriseerde beller (nooit aan een hele groep).
 3. **Harde 30-Seconden Begrenzing in Firmware (Geen "Oneindig Open"):**
    - Er bestaat in het protocol **géén** commando om een microfoon voor onbepaalde tijd open te zetten.
-   - De toestandsmachine telt deterministisch maximaal `3000 ticks × 10 ms = 30,0 seconden` af (bewaakt met een `assert()`). Daarna valt de microfoon altijd dicht. Wil Edwin nog 30 seconden luisteren of geruststellen (*"Ik heb je gehoord Ma, ik kom er nú aan!"*), dan spreekt hij opnieuw in (met opnieuw een hoorbaar signaal in huis).
+   - De toestandsmachine telt deterministisch maximaal `1500 ticks × 20 ms = 30,0 seconden` af (bewaakt met `static_assert` én `assert()`). Daarna valt de microfoon altijd dicht. Wil Edwin nog 30 seconden luisteren of geruststellen (*"Ik heb je gehoord Ma, ik kom er nú aan!"*), dan spreekt hij opnieuw in (met opnieuw een hoorbaar signaal in huis).
 4. **Geen Stille Afluistermodus + Directe Lokale Afbreking:**
    - Het openen gaat **altijd** gepaard met een hoorbare aankondigingstoon én het felrode **MIC AAN**-lampje op het kastje.
    - Is er niets aan de hand en loopt Moeder wél langs het kastje? Één druk op een willekeurige knop op haar kastje breekt het luistervenster direct af (of laat haar gewoon antwoorden).

@@ -21,7 +21,7 @@ enum {
     CHIME_CALL_T1_SAMPLES   = 2640U,
     CHIME_CALL_TOTAL        = 6720U,  /* 140 ms two-tone Enterprise whistle */
     CHIME_CARE_TOTAL        = 9600U,  /* 200 ms prominent three-note Care Alert */
-    CHIME_OPEN_TICKS        = 12U,    /* 120 ms pre-listen chime before mic opens */
+    CHIME_OPEN_TICKS        = 6U,     /* 6 * 20 ms = 120 ms pre-listen chime before mic opens */
     CHIME_OPEN_TOTAL        = 5760U,
     CHIME_CLOSE_TOTAL       = 3840U,  /* 80 ms gentle descending close tone */
     PHASE_STEP_C5_Q32       = 46841989U, /* ~523 Hz */
@@ -191,7 +191,7 @@ void DuplexGate_trigger_care_alert_chime(DuplexGate_Owned *ctx) {
     }
 }
 
-NODISCARD bool DuplexGate_process_10ms(
+NODISCARD bool DuplexGate_process_frame(
     DuplexGate_Owned *ctx,
     DuplexAudioFrameParams params
 ) {

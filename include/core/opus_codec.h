@@ -14,7 +14,7 @@
 enum {
     UHURA_OPUS_ENC_STATE_BYTES = 65536U, /* 64 KB static storage (>= opus_encoder_get_size(1)) */
     UHURA_OPUS_DEC_STATE_BYTES = 40960U, /* 40 KB static storage (>= opus_decoder_get_size(1)) */
-    UHURA_DEFAULT_BITRATE_BPS  = 32000U
+    UHURA_DEFAULT_BITRATE_BPS  = 36000U  /* 36 kbps @ 20 ms (~90B/pkt) -> full LBRR FEC headroom */
 };
 
 typedef enum {

@@ -46,9 +46,9 @@ Het vak van de ICT'er verschuift fundamenteel: **het intypen van regels code is 
 
 | Eigenschap | Invulling |
 |---|---|
-| **Doelhardware (3 Targets)** | **1. ESP32 / ESP32-S3** (8 MB PSRAM, I2S mics + DAC, `MCP23017` knoppen/LEDs)<br>**2. Linux Native** (`x86_64` PC/server, `aarch64` Raspberry Pi & NVIDIA Jetson)<br>**3. Windows 11 Native** (standalone `~911 KB` `uhura.exe` zonder externe DLL's, zie [docs/DESIGN_WINDOWS_CLIENT.md](./docs/DESIGN_WINDOWS_CLIENT.md)) |
-| **Audioprofiel** | **Opus** (`48 kHz` mono, `10 ms` frames = `480` samples/pakket), inclusief in-band **FEC** en **Packet Loss Concealment (PLC)** |
-| **Beveiliging & Off-Grid LAN** | **Monocypher 4.0.2** (`X25519` + `XChaCha20-Poly1305` + `BLAKE2b` header-maskering): ~84B Zero-Magic pakketten + `108B` Multi-NIC `LAN_BEACON` (poort `4710`) |
+| **Doelhardware (3 Targets)** | **1. ESP32 / ESP32-S3** (8 MB PSRAM, I2S mics + DAC, `MCP23017` knoppen/LEDs)<br>**2. Linux Native** (`x86_64` PC/server, `aarch64` Raspberry Pi & NVIDIA Jetson)<br>**3. Windows 11 Native** (standalone `~955 KB` `uhura.exe` zonder externe DLL's, zie [docs/DESIGN_WINDOWS_CLIENT.md](./docs/DESIGN_WINDOWS_CLIENT.md)) |
+| **Audioprofiel (Wi-Fi & 4G)** | **Opus `36 kbps`** (`48 kHz` mono, `20 ms` frames = `960` samples/pakket, **`50 pkt/s`**), zelfherstellende **`80 ms` jitterbuffer** met actieve in-band **LBRR FEC** en **PLC** |
+| **Beveiliging & Off-Grid LAN** | **Monocypher 4.0.2** (`X25519` + `XChaCha20-Poly1305` + `BLAKE2b` header-maskering): ~118B Zero-Magic spraakpakketten + `108B` Multi-NIC `LAN_BEACON` (poort `4710`) |
 | **Geheugenmodel** | **0 dynamische allocaties (`malloc`/`free`)** — zowel `core/` als de Linux- en Windows-HAL draaien 100% op statische en stack-begrensde buffers |
 | **Externe Dependencies** | **Alleen `libopus`** (plus 2 losse C-bestanden `monocypher.c/.h` direct in `src/core/crypto/` — **0 zware frameworks of OpenSSL**) |
 | **Codeerstandaard** | Strikte **C23** (`-Wall -Wextra -Werror -Wpedantic -Wconversion -Wvla`), expliciet `_Owned` / `_Loaned` eigenaarschap, Strong Types, Parameter Object Pattern en **0 globale variabelen** |

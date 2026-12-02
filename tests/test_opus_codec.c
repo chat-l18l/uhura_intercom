@@ -22,7 +22,7 @@ int main(void) {
     OpusDecoder_Owned dec;
 
     TEST_CHECK(OpusEncoder_init(&enc, (OpusEncoderConfigParams){
-        .bitrate  = { .bps = 32000U },
+        .bitrate  = { .bps = (uint32_t)UHURA_DEFAULT_BITRATE_BPS },
         .fec_mode = FEC_ENABLED
     }) == CODEC_OK);
 
@@ -30,6 +30,7 @@ int main(void) {
 
     uint32_t phase = 0U;
     int64_t total_abs_energy = 0;
+    int64_t fec_recovered_energy = 0;
 
     for (uint32_t seq = 0U; seq < 10U; ++seq) {
         PcmFrame_Owned pcm_in = {0};
@@ -49,12 +50,14 @@ int main(void) {
         TEST_CHECK(pkt.is_valid);
         TEST_CHECK(pkt.len > 0U && pkt.len <= (uint16_t)UHURA_MAX_OPUS_BYTES);
 
-        PcmFrame_Owned pcm_out = {0};
         if (seq == 5U) {
-            /* Simulate packet 5 lost: run PLC */
-            TEST_CHECK(OpusDecoder_decode_plc(&dec, &pcm_out) == CODEC_OK);
-        } else if (seq == 6U) {
-            /* Verify FEC decode API on packet 6 as well as normal decode */
+            /* Packet 5 is completely lost in the air; wait for packet 6 to recover it via LBRR FEC! */
+            continue;
+        }
+
+        PcmFrame_Owned pcm_out = {0};
+        if (seq == 6U) {
+            /* Recover lost packet 5 from packet 6's in-band LBRR FEC, then decode packet 6! */
             PcmFrame_Owned fec_out = {0};
             TEST_CHECK(OpusDecoder_decode_fec_from_next(
                 &dec,
@@ -62,7 +65,14 @@ int main(void) {
                 &fec_out
             ) == CODEC_OK);
             TEST_CHECK(fec_out.is_valid);
+            for (size_t i = 0U; i < (size_t)UHURA_SAMPLES_PER_FRAME; ++i) {
+                const int32_t s = fec_out.samples[i];
+                fec_recovered_energy += (s < 0) ? -s : s;
+            }
             TEST_CHECK(OpusDecoder_decode_packet(&dec, EncodedFrame_loan(&pkt), &pcm_out) == CODEC_OK);
+        } else if (seq == 8U) {
+            /* Also verify bounded PLC when no N+1 packet is available yet */
+            TEST_CHECK(OpusDecoder_decode_plc(&dec, &pcm_out) == CODEC_OK);
         } else {
             TEST_CHECK(OpusDecoder_decode_packet(&dec, EncodedFrame_loan(&pkt), &pcm_out) == CODEC_OK);
         }
@@ -74,7 +84,8 @@ int main(void) {
         }
     }
 
-    /* Decoded speech/tone over 100 ms must contain substantial signal energy */
-    TEST_CHECK(total_abs_energy > 500000);
+    /* Both normal decoded frames AND the LBRR FEC-recovered frame #5 must carry strong energy! */
+    TEST_CHECK(fec_recovered_energy > 200000);
+    TEST_CHECK(total_abs_energy > 1000000);
     return 0;
 }

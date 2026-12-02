@@ -234,7 +234,7 @@ NODISCARD CoreError IntercomCore_set_peer_listen_permission(
     PeerPermissionParams params
 );
 
-/* Configures bounded Care-Listen duration (clamped to 1..3000 ticks = max 30.0 s) */
+/* Configures bounded Care-Listen duration (clamped to 1..UHURA_CARE_LISTEN_MAX_TICKS = max 30.0 s) */
 void IntercomCore_set_care_listen_duration(
     IntercomCore_Owned *ctx,
     SlotCount duration_ticks
@@ -274,7 +274,7 @@ void IntercomCore_on_rx_datagram(
     IntercomRxDatagramParams params
 );
 
-void IntercomCore_tick_10ms(
+void IntercomCore_tick_frame(
     IntercomCore_Owned * restrict ctx,
     IntercomTickParams params,
     PcmFrame_Owned * restrict out_speaker_pcm

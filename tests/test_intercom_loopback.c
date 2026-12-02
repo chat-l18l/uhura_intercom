@@ -119,7 +119,7 @@ int main(void) {
     route_outbox_to_stations(&brug, all_nodes, (MonotonicTimeUs){ .us = sim_us }, false);
 
     for (size_t tick = 0U; tick < 12U; ++tick) {
-        sim_us += 10000ULL;
+        sim_us += 20000ULL;
         const MonotonicTimeUs now = { .us = sim_us };
 
         PcmFrame_Owned mic_brug = make_voice_frame(&brug_phase, 1U);
@@ -127,17 +127,17 @@ int main(void) {
         PcmFrame_Owned spk_mk   = {0};
         PcmFrame_Owned spk_kan  = {0};
 
-        IntercomCore_tick_10ms(&brug, (IntercomTickParams){
+        IntercomCore_tick_frame(&brug, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&mic_brug), .now = now
         }, &spk_brug);
         route_outbox_to_stations(&brug, all_nodes, now, true);
 
-        IntercomCore_tick_10ms(&machinekamer, (IntercomTickParams){
+        IntercomCore_tick_frame(&machinekamer, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&silence), .now = now
         }, &spk_mk);
         route_outbox_to_stations(&machinekamer, all_nodes, now, false);
 
-        IntercomCore_tick_10ms(&kantine, (IntercomTickParams){
+        IntercomCore_tick_frame(&kantine, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&silence), .now = now
         }, &spk_kan);
         route_outbox_to_stations(&kantine, all_nodes, now, false);
@@ -166,7 +166,7 @@ int main(void) {
     int64_t energy_kan_all = 0;
 
     for (size_t tick = 0U; tick < 10U; ++tick) {
-        sim_us += 10000ULL;
+        sim_us += 20000ULL;
         const MonotonicTimeUs now = { .us = sim_us };
 
         PcmFrame_Owned mic_brug = make_voice_frame(&brug_phase, 1U);
@@ -174,15 +174,15 @@ int main(void) {
         PcmFrame_Owned spk_mk   = {0};
         PcmFrame_Owned spk_kan  = {0};
 
-        IntercomCore_tick_10ms(&brug, (IntercomTickParams){
+        IntercomCore_tick_frame(&brug, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&mic_brug), .now = now
         }, &spk_brug);
         route_outbox_to_stations(&brug, all_nodes, now, false);
 
-        IntercomCore_tick_10ms(&machinekamer, (IntercomTickParams){
+        IntercomCore_tick_frame(&machinekamer, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&silence), .now = now
         }, &spk_mk);
-        IntercomCore_tick_10ms(&kantine, (IntercomTickParams){
+        IntercomCore_tick_frame(&kantine, (IntercomTickParams){
             .mic_pcm = PcmFrame_loan(&silence), .now = now
         }, &spk_kan);
 
