@@ -93,8 +93,11 @@ NODISCARD WinHalError WinUdpTransport_open(
     u_long nonblocking = 1UL;
     (void)ioctlsocket(s, (long)FIONBIO, &nonblocking);
 
-    const char reuse = 1;
-    (void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &reuse, (int)sizeof(reuse));
+    /* Enforce exclusive unicast UDP port ownership (prevents silent port hijacking) */
+#ifdef SO_EXCLUSIVEADDRUSE
+    const char excl = 1;
+    (void)setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, &excl, (int)sizeof(excl));
+#endif
 
     if (bind(s, (const struct sockaddr *)&bind_addr, bind_len) == SOCKET_ERROR) {
         (void)closesocket(s);

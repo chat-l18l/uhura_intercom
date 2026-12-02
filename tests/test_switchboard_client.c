@@ -193,17 +193,49 @@ int main(void) {
     TEST_CHECK(SwitchboardClient_add_kring(&ma.sb, kring_fam) == SB_CLI_OK);
     TEST_CHECK(SwitchboardClient_add_kring(&zus.sb, kring_fam) == SB_CLI_OK);
 
+    /* 0. Verify uplink starts DISABLED and self-loop endpoints on own port are rejected! */
+    TEST_CHECK(SwitchboardClient_uplink_state(&ma.sb, now) == SB_UPLINK_DISABLED);
+    TEST_CHECK(SwitchboardClient_add_server(
+        &ma.sb,
+        (SbUdpEndpoint){ .ip = { .addr_be = 0x7F000001U }, .port = { .port = 4711U } }
+    ) == SB_CLI_ERR_SELF_ENDPOINT);
+    TEST_CHECK(SwitchboardClient_add_server(
+        &ma.sb,
+        (SbUdpEndpoint){ .ip = { .addr_be = 0xC0A80132U }, .port = { .port = 4711U } }
+    ) == SB_CLI_ERR_SELF_ENDPOINT);
+    TEST_CHECK(!SwitchboardClient_has_servers(&ma.sb));
+
+    /* Different port on localhost (e.g. client --port 4712 -> switchboard 127.0.0.1:4711) MUST succeed */
+    {
+        SwitchboardClient_Owned local_cli = {0};
+        SwitchboardClient_init(&local_cli, (SbClientInitParams){
+            .local_node_id   = ma_id,
+            .local_pubkey    = ma_p,
+            .local_boot_salt = ma_salt,
+            .local_lan_hint  = { .ip = { .addr_be = 0x7F000001U }, .port = { .port = 4712U } },
+            .station_name    = "ServerChat"
+        });
+        TEST_CHECK(SwitchboardClient_add_server(
+            &local_cli,
+            (SbUdpEndpoint){ .ip = { .addr_be = 0x7F000001U }, .port = { .port = 4711U } }
+        ) == SB_CLI_OK);
+        SwitchboardClient_wipe(&local_cli);
+    }
+
     /* Both stations configure dead VPS 1 first, live VPS 2 second! */
     TEST_CHECK(SwitchboardClient_add_server(&ma.sb, vps1_dead) == SB_CLI_OK);
     TEST_CHECK(SwitchboardClient_add_server(&ma.sb, vps2_live) == SB_CLI_OK);
     TEST_CHECK(SwitchboardClient_add_server(&zus.sb, vps1_dead) == SB_CLI_OK);
     TEST_CHECK(SwitchboardClient_add_server(&zus.sb, vps2_live) == SB_CLI_OK);
+    TEST_CHECK(SwitchboardClient_uplink_state(&ma.sb, now) == SB_UPLINK_CONNECTING);
 
     /* 1. t = 1s: Initial tick targets primary VPS 1 (which drops packets) */
     SwitchboardClient_tick(&ma.sb, (SbClientTickParams){ .nonces = make_nonce_pair(&nseq), .now = now });
     SwitchboardClient_tick(&zus.sb, (SbClientTickParams){ .nonces = make_nonce_pair(&nseq), .now = now });
     pump_station_ctrl_to_vps(&ma, vps1_dead, vps2_live, &vps2, now, &nseq);
     pump_station_ctrl_to_vps(&zus, vps1_dead, vps2_live, &vps2, now, &nseq);
+    TEST_CHECK(SwitchboardClient_uplink_state(&ma.sb, now) == SB_UPLINK_CONNECTING);
+    TEST_CHECK(SwitchboardClient_uplink_state(&zus.sb, now) == SB_UPLINK_CONNECTING);
     TEST_CHECK(ma.sb.active_server_idx == 0U);
 
     /* 2. t = 5.5s (> 4s retry with never-replied VPS 1): AUTOMATIC FAILOVER TO VPS 2! */
@@ -215,6 +247,8 @@ int main(void) {
 
     pump_station_ctrl_to_vps(&ma, vps1_dead, vps2_live, &vps2, now, &nseq);
     pump_station_ctrl_to_vps(&zus, vps1_dead, vps2_live, &vps2, now, &nseq);
+    TEST_CHECK(SwitchboardClient_uplink_state(&ma.sb, now) == SB_UPLINK_ONLINE);
+    TEST_CHECK(SwitchboardClient_uplink_state(&zus.sb, now) == SB_UPLINK_ONLINE);
 
     /* Trigger Ma's refresh so Ma also fetches Zus's card from VPS 2 */
     ma.sb.immediate_register_needed = true;
@@ -368,6 +402,10 @@ int main(void) {
         .now          = now
     });
     TEST_CHECK(SwitchboardClient_active_path(&zus.sb, zus_slot_for_ma, now) == SB_PATH_DIRECT_LAN);
+
+    /* 6. If Switchboard stops replying beyond expiry window, uplink reverts to CONNECTING */
+    now.us += (uint64_t)UHURA_SB_PEER_EXPIRY_US + 1000000ULL;
+    TEST_CHECK(SwitchboardClient_uplink_state(&ma.sb, now) == SB_UPLINK_CONNECTING);
 
     SwitchboardClient_wipe(&ma.sb);
     SwitchboardClient_wipe(&zus.sb);

@@ -233,6 +233,18 @@ static SbClientNoncePair draw_sb_nonce_pair(void) {
     return pair;
 }
 
+static bool is_local_nic_ipv4(const LanDiscovery_Owned *disc, Ipv4BigEndian ip) {
+    if ((disc == NULL) || !disc->is_open || (ip.addr_be == 0U)) {
+        return false;
+    }
+    for (uint8_t i = 0U; i < disc->iface_count; ++i) {
+        if (ntohl(disc->ifaces[i].iface_addr.s_addr) == ip.addr_be) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool add_server_list_str(AppRuntime_Owned *app, const char *list_str) {
     const char *p = list_str;
     for (size_t guard = 0U; (guard < 4U) && (p != NULL) && (*p != '\0'); ++guard) {
@@ -259,9 +271,30 @@ static bool add_server_list_str(AppRuntime_Owned *app, const char *list_str) {
 
         SbUdpEndpoint resolved = {0};
         if (UdpTransport_resolve_server_spec(spec, &resolved) != HAL_OK) {
+            (void)fprintf(stderr, "Fout: kon --server '%s' niet resolven.\n", spec);
             return false;
         }
-        (void)SwitchboardClient_add_server(&app->sb_client, resolved);
+
+        const bool same_local_port =
+            (resolved.port.port == app->bind_port.port) &&
+            is_local_nic_ipv4(&app->discovery, resolved.ip);
+        const SbClientError add_err = SwitchboardClient_add_server(&app->sb_client, resolved);
+        if (same_local_port || (add_err == SB_CLI_ERR_SELF_ENDPOINT)) {
+            const unsigned int suggested_port =
+                (app->bind_port.port < 65535U) ? ((unsigned int)app->bind_port.port + 1U) : 4712U;
+            (void)fprintf(
+                stderr,
+                "Fout: --server '%s' wijst naar dezelfde UDP-poort (%u) op deze eigen machine (self-loop!).\n"
+                "Tip : start deze client op een andere lokale poort, bijv.: --port %u\n",
+                spec,
+                (unsigned int)app->bind_port.port,
+                suggested_port
+            );
+            return false;
+        }
+        if (add_err != SB_CLI_OK) {
+            return false;
+        }
     }
     return true;
 }
@@ -449,11 +482,40 @@ int main(int argc, char **argv) {
     app.local_pubkey    = loaded_kp.public_key;
     app.local_node_code = CryptoIdentity_format_node_code(app.local_node_id);
 
+    /* Bind unicast UDP socket FIRST so port conflicts (e.g. switchboard on 4711) fail immediately */
+    if (UdpTransport_open(&app.udp, (UdpBindParams){
+            .bind_ip   = app.bind_ip,
+            .bind_port = app.bind_port
+        }) != HAL_OK) {
+        const unsigned int suggested_port =
+            (app.bind_port.port < 65535U) ? ((unsigned int)app.bind_port.port + 1U) : 4712U;
+        (void)fprintf(
+            stderr,
+            "Fout: UDP-poort %u is al in gebruik op deze machine (draait uhura of uhura-switchboard al?).\n"
+            "Tip : kies een vrije lokale poort met bijv. --port %u\n",
+            (unsigned int)app.bind_port.port,
+            suggested_port
+        );
+        NodeKeypair_wipe(&loaded_kp);
+        KringKeyring_wipe(&app.keyring);
+        return 1;
+    }
+
+    if (LanDiscovery_open(&app.discovery) != HAL_OK) {
+        (void)fprintf(stderr, "Waarschuwing: kon LAN Discovery poort %u niet openen.\n",
+                      (unsigned int)UHURA_LAN_DISCOVERY_PORT);
+    }
+
+    Ipv4BigEndian hint_ip = { .addr_be = 0U };
+    if (app.discovery.is_open && (app.discovery.iface_count > 0U)) {
+        hint_ip.addr_be = ntohl(app.discovery.ifaces[0].iface_addr.s_addr);
+    }
+
     SwitchboardClient_init(&app.sb_client, (SbClientInitParams){
         .local_node_id   = app.local_node_id,
         .local_pubkey    = app.local_pubkey,
         .local_boot_salt = app.local_boot_salt,
-        .local_lan_hint  = { .ip = { .addr_be = 0U }, .port = app.bind_port },
+        .local_lan_hint  = { .ip = hint_ip, .port = app.bind_port },
         .station_name    = app.local_name
     });
     for (int i = 1; i < argc; ++i) {
@@ -475,7 +537,8 @@ int main(int argc, char **argv) {
         if ((strcmp(argv[i], "--server") == 0) && ((i + 1) < argc)) {
             const char *srv_spec = argv[++i];
             if (!add_server_list_str(&app, srv_spec)) {
-                (void)fprintf(stderr, "Fout: kon --server '%s' niet resolven.\n", srv_spec);
+                LanDiscovery_close(&app.discovery);
+                UdpTransport_close(&app.udp);
                 NodeKeypair_wipe(&loaded_kp);
                 SwitchboardClient_wipe(&app.sb_client);
                 KringKeyring_wipe(&app.keyring);
@@ -492,13 +555,19 @@ int main(int argc, char **argv) {
             .hangover_frames = { .count = (uint16_t)UHURA_DEFAULT_HANGOVER_FRAMES },
             .chime_mode      = chime_mode
         }) != CORE_OK) {
+        LanDiscovery_close(&app.discovery);
+        UdpTransport_close(&app.udp);
         NodeKeypair_wipe(&loaded_kp);
+        SwitchboardClient_wipe(&app.sb_client);
         KringKeyring_wipe(&app.keyring);
         return 1;
     }
 
     if (IntercomCore_enable_crypto(&app.core, &loaded_kp, app.local_boot_salt) != CORE_OK) {
+        LanDiscovery_close(&app.discovery);
+        UdpTransport_close(&app.udp);
         NodeKeypair_wipe(&loaded_kp);
+        SwitchboardClient_wipe(&app.sb_client);
         IntercomCore_wipe(&app.core);
         KringKeyring_wipe(&app.keyring);
         return 1;
@@ -510,6 +579,9 @@ int main(int argc, char **argv) {
         if ((strcmp(argv[i], "--allow-listen") == 0) && ((i + 1) < argc)) {
             if (!apply_allow_listen_arg(&app, argv[++i])) {
                 (void)fprintf(stderr, "Fout: ongeldige --allow-listen NodeCode.\n");
+                LanDiscovery_close(&app.discovery);
+                UdpTransport_close(&app.udp);
+                SwitchboardClient_wipe(&app.sb_client);
                 IntercomCore_wipe(&app.core);
                 KringKeyring_wipe(&app.keyring);
                 return 1;
@@ -517,34 +589,22 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (UdpTransport_open(&app.udp, (UdpBindParams){
-            .bind_ip   = app.bind_ip,
-            .bind_port = app.bind_port
-        }) != HAL_OK) {
-        (void)fprintf(stderr, "Fout: kan audio UDP poort %u niet openen.\n",
-                      (unsigned int)app.bind_port.port);
-        IntercomCore_wipe(&app.core);
-        KringKeyring_wipe(&app.keyring);
-        return 1;
-    }
-
-    if (LanDiscovery_open(&app.discovery) != HAL_OK) {
-        (void)fprintf(stderr, "Waarschuwing: kon LAN Discovery poort %u niet openen.\n",
-                      (unsigned int)UHURA_LAN_DISCOVERY_PORT);
-    }
-
     (void)fprintf(
         stdout,
         "========================================================================\n"
-        " UHURA v2 Off-Grid Intercom — '%s'\n"
+        " UHURA v2 Intercom — '%s'\n"
         " Mijn NodeCode : %s   (zet deze bij allow_listen op Ma's kastje)\n"
         " Actieve Kring : %s   (Audio UDP: %u, Discovery UDP: %u)\n"
+        " Netwerkmodus  : %s\n"
         "========================================================================\n",
         app.local_name,
         app.local_node_code.chars,
         app.primary_kring,
         (unsigned int)app.bind_port.port,
-        (unsigned int)UHURA_LAN_DISCOVERY_PORT
+        (unsigned int)UHURA_LAN_DISCOVERY_PORT,
+        SwitchboardClient_has_servers(&app.sb_client)
+            ? "LAN + WAN Switchboard actief"
+            : "100% Off-Grid LAN (geen --server)"
     );
     (void)fflush(stdout);
 
@@ -562,6 +622,7 @@ int main(int argc, char **argv) {
         );
         LanDiscovery_close(&app.discovery);
         UdpTransport_close(&app.udp);
+        SwitchboardClient_wipe(&app.sb_client);
         IntercomCore_wipe(&app.core);
         KringKeyring_wipe(&app.keyring);
         return 1;
@@ -576,6 +637,7 @@ int main(int argc, char **argv) {
         AudioHal_stop_and_close(&app.audio);
         LanDiscovery_close(&app.discovery);
         UdpTransport_close(&app.udp);
+        SwitchboardClient_wipe(&app.sb_client);
         IntercomCore_wipe(&app.core);
         KringKeyring_wipe(&app.keyring);
         return 1;
@@ -661,6 +723,7 @@ int main(int argc, char **argv) {
                         }
                     );
                     if (consumed) {
+                        ui_tick_div = 10U;
                         continue;
                     }
                 }
@@ -792,6 +855,7 @@ int main(int argc, char **argv) {
                 ui_tick_div = 0U;
                 CliControl_render_status(&app.cli, (CliStatusRenderParams){
                     .core            = &app.core,
+                    .sb_client       = &app.sb_client,
                     .local_name      = app.local_name,
                     .local_node_code = app.local_node_code.chars,
                     .primary_kring   = app.primary_kring,

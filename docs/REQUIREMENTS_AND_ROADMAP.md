@@ -117,7 +117,7 @@ Elke fase heeft een heldere afbakening, een eigen kort detail-ontwerp vooraf, en
 - **Opgeleverd:** Platform-vrije `src/core/` (Opus 48 kHz 10 ms, `'UHUR'` protocol met `ChallengeNonce`, lokale meervoudige mantelzorger-autorisatie `allow_listen = 1, 4` met 1-op-1 retour-exclusiviteit, Far-Field AGC + 150 Hz High-Pass + Nood-Volume Override, jitterbuffer met FEC/PLC, PTT + 30s `DuplexGate`), Linux ALSA/UDP app en 7 CTest unit-testsuites. Bouwtijd: ~2 seconden.
 
 ### Fase 2a — Native Windows 11 Client (`uhura.exe`) *(Voltooid ✅)*
-- **Opgeleverd:** Losse standalone Windows 11 GUI-executable (`build-win/uhura.exe`, ~911 KB incl. statische `libopus` + *Monocypher*, `0` externe DLL's, on-demand microfoonopening tegen AV false-positives, gecross-compiled via `pixi run build-win`), met dubbelgebufferd Win32 knoppen- en LED-paneel, `[Kopieer Code]` knop en gebruikershandleiding ([HANDLEIDING_VOOR_ZUS.md](./HANDLEIDING_VOOR_ZUS.md)). Alle 9 `.exe` unit-testsuites draaien en slagen native op Windows 11.
+- **Opgeleverd:** Losse standalone Windows 11 GUI-executable (`build-win/uhura.exe`, ~955 KB incl. statische `libopus` + *Monocypher*, `0` externe DLL's, on-demand microfoonopening tegen AV false-positives, gecross-compiled via `pixi run build-win`), met dubbelgebufferd Win32 knoppen- en LED-paneel, `[Kopieer Code]` knop en gebruikershandleiding ([HANDLEIDING_VOOR_ZUS.md](./HANDLEIDING_VOOR_ZUS.md)). Alle 11 `.exe` unit-testsuites draaien en slagen native op Windows 11.
 
 ### Fase 4 — `'UHUR'` v2: `NodeId`, Zero-Magic Crypto, DoS-Trechter & Off-Grid LAN Discovery *(Voltooid ✅ op Core, Linux & Win11)*
 - **Opgeleverd:**
@@ -141,7 +141,7 @@ Elke fase heeft een heldere afbakening, een eigen kort detail-ontwerp vooraf, en
 ### Fase 5 — Dual-VPS Switchboard (`uhura-switchboard`), WAN Hole-Punching & Blinde Relay *(Voltooid ✅)*
 - **Opgeleverd:**
   - `switchboard_proto.c`, `switchboard_engine.c`, `switchboard_client.c` en `main_switchboard.c` (`uhura-switchboard` linkt uitsluitend `libc.so.6`, `0` `malloc`, `SIGHUP` hot-reload, atomaire `status.json` en `deploy/uhura-switchboard.service`).
-  - Automatische 3-traps client-padkeuze (*Direct LAN → Direct WAN Hole-Punch → Blinde `16 B` Relay*) + Dual-VPS failover in zowel Linux als Windows 11 (`11/11` unit-tests groen).
+  - Automatische 3-traps client-padkeuze (*Direct LAN → Direct WAN Hole-Punch → Blinde `16 B` Relay*), Dual-VPS failover, exclusieve unicast UDP-poortbescherming (`0` `SO_REUSEADDR` / `SO_EXCLUSIVEADDRUSE` + `SB_CLI_ERR_SELF_ENDPOINT` self-loop guard) en live `SB:OK` / `SB: Verbonden` uplink-status in zowel Linux als Windows 11 (`11/11` unit-tests groen).
   - *Optionele vervolgstap:* Django web-dashboard bovenop `status.json`/`allowed_kringen.conf` + Caddy/Nginx `/tunnel` TCP-443 wrapper voor netwerken waar UDP volledig geblokkeerd is.
 
 ### Fase 2c — Native Android Client (`uhura.apk` op NDK C23 + `AAudio`)

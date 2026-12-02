@@ -85,8 +85,8 @@ NODISCARD HalError UdpTransport_open(UdpTransport_Owned *ctx, UdpBindParams para
         return HAL_ERR_SOCKET_OPEN;
     }
 
-    const int reuse = 1;
-    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, (socklen_t)sizeof(reuse));
+    /* Unicast socket intentionally omits SO_REUSEADDR so the kernel rejects
+     * duplicate port binds (e.g. client + switchboard on 4711) with EADDRINUSE. */
 
     /* Expedited Forwarding (DSCP EF = 0xB8) TOS hint for low-latency VoIP */
     if (bind_addr.ss_family == AF_INET) {

@@ -250,11 +250,12 @@ typedef struct {
 } CliControl_Owned;
 
 typedef struct {
-    const IntercomCore_Owned *core;
-    const char               *local_name;
-    const char               *local_node_code;
-    const char               *primary_kring;
-    MonotonicTimeUs           now;
+    const IntercomCore_Owned      *core;
+    const SwitchboardClient_Owned *sb_client;
+    const char                    *local_name;
+    const char                    *local_node_code;
+    const char                    *primary_kring;
+    MonotonicTimeUs                now;
 } CliStatusRenderParams;
 
 NODISCARD HalError CliControl_open(CliControl_Owned *ctx);

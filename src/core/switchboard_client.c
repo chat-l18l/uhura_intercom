@@ -126,6 +126,10 @@ void SwitchboardClient_wipe(SwitchboardClient_Owned *ctx) {
     crypto_wipe(ctx, sizeof(*ctx));
 }
 
+NODISCARD static bool is_ipv4_loopback(Ipv4BigEndian ip) {
+    return ((ip.addr_be >> 24U) & 0xFFU) == 127U;
+}
+
 NODISCARD SbClientError SwitchboardClient_add_server(
     SwitchboardClient_Owned *ctx,
     SbUdpEndpoint server_endpoint
@@ -136,6 +140,17 @@ NODISCARD SbClientError SwitchboardClient_add_server(
     if ((server_endpoint.ip.addr_be == 0U) || (server_endpoint.port.port == 0U)) {
         return SB_CLI_ERR_INVALID_PARAMS;
     }
+
+    /* Prevent self-loop where a client points --server at its own local UDP port */
+    if ((ctx->local_lan_hint.port.port != 0U) &&
+        (server_endpoint.port.port == ctx->local_lan_hint.port.port)) {
+        if (is_ipv4_loopback(server_endpoint.ip) ||
+            ((ctx->local_lan_hint.ip.addr_be != 0U) &&
+             (server_endpoint.ip.addr_be == ctx->local_lan_hint.ip.addr_be))) {
+            return SB_CLI_ERR_SELF_ENDPOINT;
+        }
+    }
+
     for (uint8_t i = 0U; i < ctx->server_count; ++i) {
         if (sb_endpoints_equal(ctx->servers[i].endpoint, server_endpoint)) {
             return SB_CLI_OK;
@@ -190,6 +205,30 @@ NODISCARD SbClientError SwitchboardClient_add_kring(
 NODISCARD bool SwitchboardClient_has_servers(const SwitchboardClient_Owned *ctx) {
     assert(ctx != NULL);
     return (ctx->server_count > 0U);
+}
+
+NODISCARD SbUplinkState SwitchboardClient_uplink_state(
+    const SwitchboardClient_Owned *ctx,
+    MonotonicTimeUs now
+) {
+    assert(ctx != NULL);
+    assert(ctx->is_initialized);
+
+    if (ctx->server_count == 0U) {
+        return SB_UPLINK_DISABLED;
+    }
+
+    const SbServerSlot *srv = &ctx->servers[ctx->active_server_idx];
+    if (!srv->is_configured || !srv->ever_registered) {
+        return SB_UPLINK_CONNECTING;
+    }
+
+    const uint64_t age_us =
+        (now.us >= srv->last_registered_rx.us) ? (now.us - srv->last_registered_rx.us) : 0ULL;
+    if (age_us <= (uint64_t)UHURA_SB_PEER_EXPIRY_US) {
+        return SB_UPLINK_ONLINE;
+    }
+    return SB_UPLINK_CONNECTING;
 }
 
 void SwitchboardClient_note_lan_peer(
@@ -304,6 +343,9 @@ NODISCARD bool SwitchboardClient_try_consume_control_rx(
         }
 
         if (reply.kind == SB_PKT_PEER_LIST) {
+            ctx->servers[srv_idx].last_registered_rx = params.now;
+            ctx->servers[srv_idx].ever_registered    = true;
+
             for (uint8_t p = 0U; p < reply.peer_count; ++p) {
                 SbNodeCardInfo card_info = {0};
                 if (SbNodeCard_open(

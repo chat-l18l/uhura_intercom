@@ -212,3 +212,11 @@ Voor verbinding buitenshuis (vanaf zusjes huis of onderweg op 4G) draaien in een
 
 ### 2. De Verrassing voor veel Ontwikkelaars: Onze C23-Kern draait 1-op-1 op Android!
 Veel mensen denken dat je op Android vastzit aan Java/Kotlin voor al je logica. Maar via de **Android NDK** (Clang 17/18) en Androids native C-audiolaag **`AAudio`** compileert onze volledige C23 `src/core/` met **nul regels duplicatie** rechtstreeks naar ARM64-machinecode — zonder Firebase en zonder Google-servers, met een eigen lader-standby schakelaar voor wie continu bereikbaar wil blijven.
+
+### 3. De Praktijkles op de VPS: Waarom `SO_REUSEADDR` op Unicast UDP een Stille Poortkaper is
+Bij de allereerste live-test van `uhura-switchboard` op onze eigen VPS (op UDP-poort `4711`) startten we op **diezelfde server** even snel een `uhura --no-audio` testclient op zónder `--port 4712` mee te geven. Er kwam **geen foutmelding**, maar plotseling zag de laptop thuis helemaal niets meer!
+
+De oorzaak bleek een klassieke socket-valkuil die vrijwel elke netwerkprogrammeur uit gewoonte meeneemt vanuit TCP: **`SO_REUSEADDR`**.
+- Op **TCP** zet je `SO_REUSEADDR` aan zodat je een server direct na herstart opnieuw kunt binden zonder 60 seconden op oude `TIME_WAIT`-verbindingen te wachten.
+- Maar **UDP heeft helemaal geen `TIME_WAIT`!** Op een unicast `SOCK_DGRAM`-socket betekent `SO_REUSEADDR` op Linux en Windows iets heel anders: *laat een tweede proces rustig dezelfde poort binden zonder `EADDRINUSE`*. Daardoor kaapte de testclient op de VPS stilzwijgend al het inkomende UDP-verkeer op poort `4711` weg vóór de Switchboard-daemon (en stuurde zijn eigen registratiepakketten naar zichzelf).
+- **De oplossing:** Alleen onze multicast/broadcast discovery-socket op poort `4710` gebruikt `SO_REUSEADDR`. Op alle unicast audio- en Switchboard-sockets (`4711`) is `SO_REUSEADDR` verwijderd (en op Windows vervangen door `SO_EXCLUSIVEADDRUSE`), aangevuld met een `SB_CLI_ERR_SELF_ENDPOINT` self-loop check in `core/` én een directe `SB:OK` verbindingsindicator in de UI. Eén keer starten op een bezette poort geeft nu op de milliseconde precies de tip die je nodig hebt: `Tip: kies een vrije lokale poort met bijv. --port 4712`.

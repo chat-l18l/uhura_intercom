@@ -141,11 +141,10 @@ NODISCARD static ServerFd open_udp_server_socket(const char *bind_ip, UdpPort po
         return (ServerFd){ .fd = -1 };
     }
 
-    const int one    = 1;
+    /* Omit SO_REUSEADDR on unicast UDP so duplicate server/client binds fail with EADDRINUSE */
     const int tos_ef = 0xB8;
     const int rcvbuf = 1048576;
     const int sndbuf = 1048576;
-    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, (socklen_t)sizeof(one));
     (void)setsockopt(fd, IPPROTO_IP, IP_TOS, &tos_ef, (socklen_t)sizeof(tos_ef));
     (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, (socklen_t)sizeof(rcvbuf));
     (void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, (socklen_t)sizeof(sndbuf));
@@ -583,7 +582,7 @@ int main(int argc, char **argv) {
     if ((srv.epoll_fd.fd < 0) || (srv.udp_socks[0].fd < 0)) {
         (void)fprintf(
             stderr,
-            "Fout: kon primaire UDP socket op %s:%u niet binden.\n",
+            "Fout: kon primaire UDP socket op %s:%u niet binden (poort al bezet door een ander proces?).\n",
             srv.bind_ip,
             (unsigned int)srv.udp_ports[0].port
         );

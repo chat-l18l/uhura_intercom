@@ -137,11 +137,22 @@ void CliControl_render_status(const CliControl_Owned *ctx, CliStatusRenderParams
     const char *self_label       = (params.local_name != NULL) ? params.local_name : "Post";
     const char *kring_label      = (params.primary_kring != NULL) ? params.primary_kring : "thuis";
 
+    const SbUplinkState sb_state = (params.sb_client != NULL)
+        ? SwitchboardClient_uplink_state(params.sb_client, params.now)
+        : SB_UPLINK_DISABLED;
+    const char *sb_tag = "";
+    if (sb_state == SB_UPLINK_ONLINE) {
+        sb_tag = " | SB:OK";
+    } else if (sb_state == SB_UPLINK_CONNECTING) {
+        sb_tag = " | SB:verbinden..";
+    }
+
     (void)fprintf(
         stdout,
-        "\r\033[2K[%s | Kring:%s] %-28s | Vol:%u%%%s | [",
+        "\r\033[2K[%s | Kring:%s%s] %-28s | Vol:%u%%%s | [",
         self_label,
         kring_label,
+        sb_tag,
         state_buf,
         (unsigned int)eff_vol.pct,
         is_emerg_vol ? "(NOOD!)" : ""
@@ -185,7 +196,13 @@ void CliControl_render_status(const CliControl_Owned *ctx, CliStatusRenderParams
     }
 
     if (first) {
-        (void)fprintf(stdout, "zoeken op LAN...");
+        if (sb_state == SB_UPLINK_ONLINE) {
+            (void)fprintf(stdout, "wachten op kring-leden (SB:OK + LAN)...");
+        } else if (sb_state == SB_UPLINK_CONNECTING) {
+            (void)fprintf(stdout, "verbinden met Switchboard + zoeken op LAN...");
+        } else {
+            (void)fprintf(stdout, "zoeken op LAN...");
+        }
     }
 
     (void)fprintf(stdout, "] (Spatie=PTT, w=Welzijn+30s, x=Stop, 1-9=Kies, q=Uit)");

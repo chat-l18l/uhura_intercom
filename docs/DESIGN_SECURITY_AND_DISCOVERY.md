@@ -86,11 +86,12 @@ Met meerdere eigen Linux-VPS'en met vaste IPv4-adressen in Amsterdam krijgt elk 
 - Nederlandse round-trip tijd via Amsterdam bedraagt slechts **~5 tot 8 ms**.
 - Wordt VPS 1 herstart voor onderhoud, dan schakelen alle kastjes binnen enkele seconden automatisch over op VPS 2.
 
-### 4.3 Automatische Pad-keuze op Één Gedeelde UDP-Socket
-1. Elke **15 seconden** stuurt een kastje vanaf zijn enige UDP-socket een kort versleuteld registratiepakketje naar het Switchboard (inclusief zijn lokale LAN-IP). Het Switchboard ziet het publieke NAT-adres (`WAN IP:poort`) en deelt de peer-lijst per Kring uit.
-2. **Direct LAN (`0 ms` omweg):** Staan twee kastjes in hetzelfde huis (*Ma-Beneden* en *Ma-Boven*), dan wint het directe LAN-pad binnen 1 ms.
-3. **Direct WAN via Simultaneous UDP Hole Punching (`0 ms` omweg):** De 15s `'UHUR'` v2 heartbeats naar elkaars `WAN IP:poort` prikken beide thuisrouters (KPN/Ziggo/Odido) naar elkaar open en houden het NAT-pad warm. Verandert een router 's nachts van IP, dan werkt *Authenticated Roaming* het adres direct bij.
-4. **Eduroam / CGNAT Relay Fallback (`+6..12 ms` via Amsterdam):** Komen directe UDP-probes na 3 pogingen niet door (zoals achter *Symmetric NAT* of geblokkeerde UDP op **Eduroam**), dan schakelt die peer-koppeling automatisch over naar blinde doorgeleiding van dezelfde versleutelde ~84-byte pakketjes via UDP `443` of uitgaande **TCP/TLS `443`** (`TCP_NODELAY`) via het Amsterdamse Switchboard.
+### 4.3 Automatische Pad-keuze op Één Gedeelde, Exclusief Gebonden UDP-Socket
+1. **Exclusieve Unicast Poortbinding & Self-Loop Guard:** Alleen de multicast/broadcast discovery-socket op poort `4710` deelt zijn poort (`SO_REUSEADDR`). De unicast audio/switchboard-socket (`4711`) gebruikt **geen `SO_REUSEADDR`** op Linux (`uhura` én `uhura-switchboard`) en dwingt **`SO_EXCLUSIVEADDRUSE`** af op Windows 11, aangevuld met `SB_CLI_ERR_SELF_ENDPOINT` in `SwitchboardClient_add_server`. Zo kan een lokaal gestart tweede proces nooit ongemerkt UDP-pakketten wegkapen, en toont `SwitchboardClient_uplink_state` live of de Switchboard-sessie actief is (`SB:OK` / `SB: Verbonden`).
+2. Elke **15 seconden** stuurt een kastje vanaf zijn unicast UDP-socket een kort versleuteld registratiepakketje naar het Switchboard (inclusief zijn lokale LAN-IP). Het Switchboard verifieert eerst stateless het bron-IP via een `68 B` cookie-challenge en deelt daarna de peer-lijst per Kring uit.
+3. **Direct LAN (`0 ms` omweg):** Staan twee kastjes in hetzelfde huis (*Ma-Beneden* en *Ma-Boven*), dan wint het directe LAN-pad binnen 1 ms.
+4. **Direct WAN via Simultaneous UDP Hole Punching (`0 ms` omweg):** De 15s `'UHUR'` v2 heartbeats naar elkaars `WAN IP:poort` prikken beide thuisrouters (KPN/Ziggo/Odido) naar elkaar open en houden het NAT-pad warm. Verandert een router 's nachts van IP, dan werkt *Authenticated Roaming* het adres direct bij.
+5. **Eduroam / CGNAT Relay Fallback (`+6..12 ms` via Amsterdam):** Zolang directe UDP-probes nog niet zijn doorgekomen (zoals achter *Symmetric NAT* of CGNAT), loopt spraak direct via blinde `16 B`-enveloppen over UDP `4711`/`443` (en in een volgende stap optioneel uitgaande **TCP/TLS `443`** met `TCP_NODELAY`) via het Amsterdamse Switchboard.
 
 ---
 

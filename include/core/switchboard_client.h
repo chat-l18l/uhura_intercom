@@ -27,11 +27,18 @@ enum {
 typedef enum {
     SB_CLI_OK = 0,
     SB_CLI_ERR_INVALID_PARAMS,
+    SB_CLI_ERR_SELF_ENDPOINT,
     SB_CLI_ERR_SERVERS_FULL,
     SB_CLI_ERR_KRINGEN_FULL,
     SB_CLI_ERR_OUTBOX_EMPTY,
     SB_CLI_ERR_NO_ROUTE
 } SbClientError;
+
+typedef enum {
+    SB_UPLINK_DISABLED   = 0,
+    SB_UPLINK_CONNECTING = 1,
+    SB_UPLINK_ONLINE     = 2
+} SbUplinkState;
 
 typedef enum {
     SB_PATH_NONE       = 0,
@@ -43,7 +50,9 @@ typedef enum {
 typedef struct {
     SbUdpEndpoint   endpoint;
     MonotonicTimeUs last_rx;
+    MonotonicTimeUs last_registered_rx;
     bool            ever_replied;
+    bool            ever_registered;
     bool            is_configured;
 } SbServerSlot;
 
@@ -164,6 +173,11 @@ NODISCARD SbClientError SwitchboardClient_add_kring(
 );
 
 NODISCARD bool SwitchboardClient_has_servers(const SwitchboardClient_Owned *ctx);
+
+NODISCARD SbUplinkState SwitchboardClient_uplink_state(
+    const SwitchboardClient_Owned *ctx,
+    MonotonicTimeUs now
+);
 
 /* Updates LAN endpoint when Off-Grid LAN_BEACON discovers/refreshes a peer */
 void SwitchboardClient_note_lan_peer(

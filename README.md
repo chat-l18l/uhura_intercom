@@ -89,6 +89,23 @@ Dankzij **Off-Grid Multi-NIC LAN Discovery (`UDP 4710`)** en **`'UHUR'` v2 Encry
 > Omdat Pixi een geïsoleerde `alsa-lib` gebruikt, kun je op een desktop met PipeWire óf een direct hardware-device kiezen (`--capture-dev plughw:0,0`), óf Ubuntu's PipeWire-pluginpad meegeven:  
 > `ALSA_PLUGIN_DIR=/usr/lib/$(uname -m)-linux-gnu/alsa-lib ./build/uhura --name "Linux-Zolder"`
 
+### Gebruik Buitenshuis via Eigen Switchboard VPS (`uhura-switchboard`)
+
+Voor verbinding tussen verschillende huishoudens of over 4G kun je `uhura-switchboard` op één of twee kleine Linux-VPS'en draaien (zie [`deploy/`](./deploy)):
+
+1. **Op de VPS (Ubuntu/Debian — zet `4711/udp` en evt. `443/udp` open in je firewall):**
+   ```bash
+   sudo /usr/local/bin/uhura-switchboard \
+     --config /etc/uhura/allowed_kringen.conf \
+     --port 4711 --alt-port 443 \
+     --status-json /run/uhura/status.json
+   ```
+   Controleer live registraties en statistieken op elk moment met `cat /run/uhura/status.json`.
+2. **Op Windows 11 (`uhura.txt` naast `uhura.exe`) en Linux (`--server`):**
+   - Voeg in `uhura.txt` toe: `server = jouwdomein.nl:4711` (of geef op Linux `--server jouwdomein.nl:4711` mee).
+   - Zodra de cookie-handshake slaagt, verschijnt direct **`SB:OK`** (Linux CLI) of **`SB: Verbonden`** (Windows GUI), en toont elke peer rechts zijn actieve route (`LAN`, `Direct` of `Relay`).
+   - **Let op bij testen op de VPS zelf:** unicast UDP-poort `4711` wordt exclusief vergrendeld tegen poortkaping (`EADDRINUSE` / self-loop guard). Draai je een `uhura`-client op **dezelfde machine** als `uhura-switchboard`, geef de client dan een eigen lokale poort mee (`--port 4712`).
+
 ### Praktijkscenario Testen: "Roep & 30s Luisteren" met Cryptografische `NodeCode`
 
 1. Klik in `uhura.exe` op **`[Kopieer Code]`** (of lees `Mijn NodeCode` af bij het opstarten op Linux, bijv. `A7F3-91C0-4B2E-1108`).

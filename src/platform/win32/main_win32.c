@@ -169,6 +169,18 @@ static void append_server_specs_to_cfg(StartupConfig *cfg, const char *list_str)
     }
 }
 
+static bool is_win_local_nic_ipv4(const WinLanDiscovery_Owned *disc, Ipv4BigEndian ip) {
+    if ((disc == NULL) || !disc->is_open || (ip.addr_be == 0U)) {
+        return false;
+    }
+    for (uint8_t i = 0U; i < disc->iface_count; ++i) {
+        if (ntohl(disc->ifaces[i].iface_addr.s_addr) == ip.addr_be) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static SbClientNoncePair win_draw_sb_nonces(void) {
     SbClientNoncePair pair = {0};
     (void)WinCryptoHal_random_nonce24(&pair.card_nonce);
@@ -482,15 +494,24 @@ static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owne
     RECT st_rect = { 56, 16, 448, 44 };
     (void)DrawTextA(hdc, status_line, -1, &st_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
+    const SbUplinkState sb_state = SwitchboardClient_uplink_state(&app->sb_client, now);
+    const char *sb_sub_tag = "";
+    if (sb_state == SB_UPLINK_ONLINE) {
+        sb_sub_tag = "  |  SB: Verbonden";
+    } else if (sb_state == SB_UPLINK_CONNECTING) {
+        sb_sub_tag = "  |  SB: Verbinden...";
+    }
+
     (void)SelectObject(hdc, app->font_body);
     (void)SetTextColor(hdc, emerg_vol ? RGB(253, 224, 71) : RGB(190, 200, 215));
     char sub_line[160];
     (void)snprintf(
         sub_line,
         sizeof(sub_line),
-        "%s  (Kring: %s)   |   Volume: %u%%%s",
+        "%s  (Kring: %s)%s  |  Vol: %u%%%s",
         app->local_name,
         app->primary_kring,
+        sb_sub_tag,
         (unsigned int)eff_vol.pct,
         emerg_vol ? " (NOOD!)" : ""
     );
@@ -609,12 +630,28 @@ static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owne
         (void)SelectObject(hdc, app->font_body);
         (void)SetTextColor(hdc, RGB(148, 163, 184));
         char wait_msg[160];
-        (void)snprintf(
-            wait_msg,
-            sizeof(wait_msg),
-            "Zoeken naar UHURA-posten in kring '%s' op het lokale netwerk...",
-            app->primary_kring
-        );
+        if (sb_state == SB_UPLINK_ONLINE) {
+            (void)snprintf(
+                wait_msg,
+                sizeof(wait_msg),
+                "Switchboard verbonden — wachten op posten in kring '%s'...",
+                app->primary_kring
+            );
+        } else if (sb_state == SB_UPLINK_CONNECTING) {
+            (void)snprintf(
+                wait_msg,
+                sizeof(wait_msg),
+                "Verbinden met Switchboard & zoeken op LAN in kring '%s'...",
+                app->primary_kring
+            );
+        } else {
+            (void)snprintf(
+                wait_msg,
+                sizeof(wait_msg),
+                "Zoeken naar UHURA-posten in kring '%s' op het lokale netwerk...",
+                app->primary_kring
+            );
+        }
         RECT wt = empty_rc;
         (void)DrawTextA(hdc, wait_msg, -1, &wt, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
@@ -818,6 +855,7 @@ static void on_periodic_timer(HWND hwnd, WinAppRuntime_Owned *app) {
                 }
             );
             if (consumed) {
+                (void)InvalidateRect(hwnd, NULL, FALSE);
                 continue;
             }
         }
@@ -1142,12 +1180,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     app.last_beacon_tx = win_monotonic_us(&app);
     WinLanDiscovery_broadcast_beacons(&app.discovery, make_win_beacon_params(&app));
 
+    Ipv4BigEndian win_hint_ip = { .addr_be = 0U };
+    if (app.discovery.is_open && (app.discovery.iface_count > 0U)) {
+        win_hint_ip.addr_be = ntohl(app.discovery.ifaces[0].iface_addr.s_addr);
+    }
+
     /* Initialize SwitchboardClient AFTER WSAStartup (inside WinUdpTransport_open) */
     SwitchboardClient_init(&app.sb_client, (SbClientInitParams){
         .local_node_id   = app.local_node_id,
         .local_pubkey    = app.local_pubkey,
         .local_boot_salt = app.local_boot_salt,
-        .local_lan_hint  = { .ip = { .addr_be = 0U }, .port = cfg.bind_port },
+        .local_lan_hint  = { .ip = win_hint_ip, .port = cfg.bind_port },
         .station_name    = app.local_name
     });
     if (cfg.kring_count == 0U) {
@@ -1169,7 +1212,31 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     for (uint8_t s = 0U; s < cfg.server_count; ++s) {
         SbUdpEndpoint srv_ep = {0};
         if (WinUdpTransport_resolve_server_spec(cfg.servers[s], &srv_ep) == WIN_HAL_OK) {
-            (void)SwitchboardClient_add_server(&app.sb_client, srv_ep);
+            const bool same_local_port =
+                (srv_ep.port.port == cfg.bind_port.port) &&
+                is_win_local_nic_ipv4(&app.discovery, srv_ep.ip);
+            const SbClientError add_err = SwitchboardClient_add_server(&app.sb_client, srv_ep);
+            if (same_local_port || (add_err == SB_CLI_ERR_SELF_ENDPOINT)) {
+                const unsigned int suggested_port =
+                    (cfg.bind_port.port < 65535U) ? ((unsigned int)cfg.bind_port.port + 1U) : 4712U;
+                char msg[240];
+                (void)snprintf(
+                    msg,
+                    sizeof(msg),
+                    "Switchboard-server '%s' wijst naar dezelfde UDP-poort (%u) op deze eigen pc (self-loop!).\n\n"
+                    "Zet in uhura.txt bijv.: port = %u",
+                    cfg.servers[s],
+                    (unsigned int)cfg.bind_port.port,
+                    suggested_port
+                );
+                (void)MessageBoxA(NULL, msg, "UHURA Poortconflict", MB_OK | MB_ICONERROR);
+                WinLanDiscovery_close(&app.discovery);
+                WinUdpTransport_close(&app.udp);
+                SwitchboardClient_wipe(&app.sb_client);
+                IntercomCore_wipe(&app.core);
+                KringKeyring_wipe(&app.keyring);
+                return 1;
+            }
         }
     }
     if (SwitchboardClient_has_servers(&app.sb_client)) {
