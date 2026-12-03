@@ -420,9 +420,21 @@ static void fill_win_synth_mic(WinAppRuntime_Owned *app, PcmFrame_Owned *out_mic
 /* =========================================================================
  * UI Hit-Box Geometry & Double-Buffered GDI Rendering
  * ========================================================================= */
+typedef struct {
+    RECT        rect;
+    COLORREF    bg;
+    COLORREF    border;
+    COLORREF    title_fg;
+    COLORREF    sub_fg;
+    HFONT       title_font;
+    HFONT       sub_font;
+    const char *title_text;
+    const char *sub_text;
+} TwoLineBoxParams;
+
 static RECT rect_copy_code_button(void) { return (RECT){ 346, 78, 454, 104 }; }
-static RECT rect_talk_button(void)      { return (RECT){ 16, 354, 454, 414 }; }
-static RECT rect_care_button(void)      { return (RECT){ 16, 424, 454, 476 }; }
+static RECT rect_talk_button(void)      { return (RECT){ 16, 352, 454, 412 }; }
+static RECT rect_care_button(void)      { return (RECT){ 16, 420, 454, 478 }; }
 static RECT rect_stop_mic_button(void)  { return (RECT){ 16, 488, 146, 526 }; }
 static RECT rect_vol_down_button(void)  { return (RECT){ 156, 488, 234, 526 }; }
 static RECT rect_vol_up_button(void)    { return (RECT){ 242, 488, 320, 526 }; }
@@ -460,8 +472,37 @@ static void draw_led_circle(HDC hdc, int cx, int cy, int radius, COLORREF color)
 static void draw_button_label(HDC hdc, RECT r, COLORREF bg, COLORREF fg, const char *text) {
     draw_filled_rect(hdc, r, bg, RGB(70, 80, 95));
     (void)SetTextColor(hdc, fg);
-    RECT tr = r;
-    (void)DrawTextA(hdc, text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT tr = { r.left + 6, r.top, r.right - 6, r.bottom };
+    (void)DrawTextA(hdc, text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+/* Draws a rounded button or status box with two vertically centered single lines */
+static void draw_two_line_box(HDC hdc, TwoLineBoxParams p) {
+    draw_filled_rect(hdc, p.rect, p.bg, p.border);
+
+    const int mid_y = (p.rect.top + p.rect.bottom) / 2;
+    RECT top_rc = { p.rect.left + 10, mid_y - 21, p.rect.right - 10, mid_y };
+    RECT sub_rc = { p.rect.left + 10, mid_y + 1,  p.rect.right - 10, mid_y + 21 };
+
+    (void)SelectObject(hdc, p.title_font);
+    (void)SetTextColor(hdc, p.title_fg);
+    (void)DrawTextA(
+        hdc,
+        p.title_text,
+        -1,
+        &top_rc,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS
+    );
+
+    (void)SelectObject(hdc, p.sub_font);
+    (void)SetTextColor(hdc, p.sub_fg);
+    (void)DrawTextA(
+        hdc,
+        p.sub_text,
+        -1,
+        &sub_rc,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS
+    );
 }
 
 static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owned *app) {
@@ -527,7 +568,7 @@ static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owne
         emerg_vol ? " (NOOD!)" : ""
     );
     RECT sub_rect = { 56, 43, 448, 68 };
-    (void)DrawTextA(hdc, sub_line, -1, &sub_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    (void)DrawTextA(hdc, sub_line, -1, &sub_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     /* 1b. NodeCode Bar + [Kopieer Code] Button */
     const RECT id_bar = { 16, 78, 340, 104 };
@@ -603,7 +644,7 @@ static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owne
             (peer->listen_perm == LISTEN_PERM_ALLOWED) ? "  (Mag 30s luisteren)" : ""
         );
         RECT name_r = { pr.left + 34, pr.top, pr.right - 115, pr.bottom };
-        (void)DrawTextA(hdc, row_txt, -1, &name_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        (void)DrawTextA(hdc, row_txt, -1, &name_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         draw_led_circle(
             hdc,
@@ -636,39 +677,47 @@ static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owne
     }
 
     if (row == 0U) {
-        const RECT empty_rc = { 16, 136, 454, 192 };
-        draw_filled_rect(hdc, empty_rc, RGB(28, 33, 42), RGB(48, 58, 74));
-        (void)SelectObject(hdc, app->font_body);
-        (void)SetTextColor(hdc, RGB(148, 163, 184));
-        char wait_msg[160];
+        const RECT empty_rc = { 16, 136, 454, 194 };
+        const char *wait_title = "100% Off-Grid Lokale Modus";
+        char wait_sub[160];
         if (sb_state == SB_UPLINK_ONLINE) {
+            wait_title = "Verbonden met Switchboard";
             (void)snprintf(
-                wait_msg,
-                sizeof(wait_msg),
-                "Switchboard verbonden — wachten op posten in kring '%s'...",
+                wait_sub,
+                sizeof(wait_sub),
+                "Wachten op andere posten in kring '%s'...",
                 app->primary_kring
             );
         } else if (sb_state == SB_UPLINK_CONNECTING) {
+            wait_title = "Verbinden met Switchboard...";
             (void)snprintf(
-                wait_msg,
-                sizeof(wait_msg),
-                "Verbinden met Switchboard & zoeken op LAN in kring '%s'...",
+                wait_sub,
+                sizeof(wait_sub),
+                "Ondertussen zoeken op Wi-Fi / LAN in kring '%s'...",
                 app->primary_kring
             );
         } else {
             (void)snprintf(
-                wait_msg,
-                sizeof(wait_msg),
-                "Zoeken naar UHURA-posten in kring '%s' op het lokale netwerk...",
+                wait_sub,
+                sizeof(wait_sub),
+                "Zoeken naar posten op het lokale netwerk in kring '%s'...",
                 app->primary_kring
             );
         }
-        RECT wt = empty_rc;
-        (void)DrawTextA(hdc, wait_msg, -1, &wt, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        draw_two_line_box(hdc, (TwoLineBoxParams){
+            .rect       = empty_rc,
+            .bg         = RGB(28, 33, 42),
+            .border     = RGB(48, 58, 74),
+            .title_fg   = RGB(226, 232, 240),
+            .sub_fg     = RGB(148, 163, 184),
+            .title_font = app->font_bold,
+            .sub_font   = app->font_body,
+            .title_text = wait_title,
+            .sub_text   = wait_sub
+        });
     }
 
-    /* 3. Big Action Buttons */
-    (void)SelectObject(hdc, app->font_bold);
+    /* 3. Big Action Buttons (Two-Line Unclipped Layout) */
     const bool normal_active =
         (st == DUPLEX_STATE_TRANSMITTING) &&
         (app->core.active_tx_call_kind == CALL_KIND_NORMAL_PTT);
@@ -676,23 +725,33 @@ static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owne
         (st == DUPLEX_STATE_TRANSMITTING) &&
         (app->core.active_tx_call_kind == CALL_KIND_CARE_LISTEN);
 
-    draw_button_label(
-        hdc,
-        rect_talk_button(),
-        normal_active ? RGB(220, 38, 38) : RGB(22, 101, 52),
-        RGB(255, 255, 255),
-        normal_active ? ">>> BEZIG MET SPREKEN (laat los om te luisteren) <<<"
-                      : "HOUD INGEDRUKT OM TE SPREKEN  (of Spatie)"
-    );
+    draw_two_line_box(hdc, (TwoLineBoxParams){
+        .rect       = rect_talk_button(),
+        .bg         = normal_active ? RGB(220, 38, 38) : RGB(22, 101, 52),
+        .border     = normal_active ? RGB(248, 113, 113) : RGB(70, 120, 88),
+        .title_fg   = RGB(255, 255, 255),
+        .sub_fg     = normal_active ? RGB(254, 226, 226) : RGB(209, 250, 229),
+        .title_font = app->font_bold,
+        .sub_font   = app->font_body,
+        .title_text = normal_active ? ">>> BEZIG MET SPREKEN <<<"
+                                    : "HOUD INGEDRUKT OM TE SPREKEN",
+        .sub_text   = normal_active ? "Laat muisknop of Spatiebalk los om te luisteren"
+                                    : "Houd muisknop of Spatiebalk vast — loslaten = luisteren"
+    });
 
-    draw_button_label(
-        hdc,
-        rect_care_button(),
-        care_active ? RGB(220, 38, 38) : RGB(180, 83, 9),
-        RGB(255, 255, 255),
-        care_active ? ">>> LAAT LOS OM 30 SEC MEE TE LUISTEREN <<<"
-                    : "WELZIJNS-OPROEP  (Houd ingedrukt: Noodvolume + 30s Luisteren)"
-    );
+    draw_two_line_box(hdc, (TwoLineBoxParams){
+        .rect       = rect_care_button(),
+        .bg         = care_active ? RGB(220, 38, 38) : RGB(180, 83, 9),
+        .border     = care_active ? RGB(248, 113, 113) : RGB(217, 119, 6),
+        .title_fg   = RGB(255, 255, 255),
+        .sub_fg     = care_active ? RGB(254, 226, 226) : RGB(254, 243, 199),
+        .title_font = app->font_bold,
+        .sub_font   = app->font_body,
+        .title_text = care_active ? ">>> WELZIJNS-OPROEP ACTIEF <<<"
+                                  : "WELZIJNS-OPROEP  (Noodvolume + 30s Luisteren)",
+        .sub_text   = care_active ? "Laat los om 30 seconden gevoelig mee te luisteren"
+                                  : "Houd ingedrukt om te roepen — opent 30s microfoon"
+    });
 
     /* 4. Bottom Utility Buttons */
     (void)SelectObject(hdc, app->font_body);

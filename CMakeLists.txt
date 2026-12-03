@@ -189,6 +189,11 @@ if(UHURA_BUILD_APP AND CMAKE_SYSTEM_NAME STREQUAL "Windows")
         src/platform/win32/uhura.rc
     )
 
+    set_source_files_properties(
+        src/platform/win32/uhura.rc
+        PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/win32/uhura.manifest"
+    )
+
     target_compile_definitions(uhura PRIVATE
         WIN32_LEAN_AND_MEAN
         _WIN32_WINNT=0x0A00

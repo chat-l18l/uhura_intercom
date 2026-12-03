@@ -37,7 +37,7 @@ Elk gekleurd bolletje heeft altijd één vaste betekenis:
 Reageert mam niet op de telefoon en maak je je zorgen of ze misschien gevallen is en niet bij de knop kan komen? Gebruik dan de oranje knop:
 
 1. Zorg dat het kastje van mam aangevinkt staat (`[X]`).
-2. Houd de oranje knop **`WELZIJNS-OPROEP (Houd ingedrukt: Noodvolume + 30s Luisteren)`** ingedrukt en roep duidelijk, bijvoorbeeld:  
+2. Houd de oranje knop **`WELZIJNS-OPROEP  (Noodvolume + 30s Luisteren)`** ingedrukt en roep duidelijk, bijvoorbeeld:  
    *"Mam, gaat alles goed daar? Roep eens wat of klop even op de deur!"*
    - *Goed om te weten:* Ook als mam haar kastje 's avonds zacht had gezet, klinkt jouw oproep nu automatisch op **helder noodvolume** in haar huis.
 3. **Laat de muisknop los:**
