@@ -118,6 +118,7 @@ Controleer vóór elke oplevering van code elk punt:
 - [ ] Geen globale variabelen; alle state expliciet via context-structs?
 - [ ] `assert()` op pre-/post-condities, `_Static_assert()` op kritieke groottes, en `NODISCARD` op alle foutcodes/resources?
 - [ ] Bevat `core/` nul Linux-, netwerk- of audio-systeemheaders?
+- [ ] Op Windows (`platform/win32/`): nul `*A` ANSI GDI/UI-aanroepen (`DrawTextA`, `CreateFontA`, `MessageBoxA`, `%hs`)? Alle UTF-8 tekst expliciet via `MultiByteToWideChar(CP_UTF8)` naar `*W` Wide API's + `DT_END_ELLIPSIS` tegen afkappen?
 
 ---
 
@@ -138,3 +139,4 @@ Raadpleeg vóór het wijzigen van protocollen, DSP, platform-HAL of netwerklogic
 3. **ESP32 Geheugenscheiding (8 MB PSRAM waarvan 4 MB gemapt):** Grote `_Owned` contexten (`IntercomCore_Owned`) mogen in gemapte PSRAM (`EXT_RAM_BSS_ATTR`), maar **I2S DMA-buffers, `SpscPcmRing_Owned` en GPIO/I2C-interruptdata MOETEN in interne SRAM blijven** zodat NVS-flash-schrijfacties nooit audio-haperingen of cache-panics veroorzaken. Zet grote contexten nooit op kleine Windows (1 MB) of FreeRTOS (8–16 KB) stacks.
 4. **Wi-Fi 802.11 Regel:** Broadcast/Multicast uitsluitend voor het 5-seconden ontdekkingsbaken (`108B`); alle spraak en heartbeats altijd over gerichte UDP Unicast.
 5. **Lokale Privacy-Autoriteit:** Toestemming om het 30s luistervenster te openen (`LISTEN_PERM_ALLOWED`) woont uitsluitend lokaal op het ontvangende kastje zelf — een externe server mag dit recht nooit kunnen toekennen.
+6. **Win32 Unicode- & Layout-Regel (Geen `*A` ANSI UI-functies):** Gebruik in `src/platform/win32/` **nooit** ANSI `*A`-wrappers (`DrawTextA`, `CreateFontA`, `MessageBoxA`, `CreateWindowExA` of `_snwprintf` met `%hs`) en vertrouw **nooit** uitsluitend op `<activeCodePage>UTF-8</activeCodePage>` in `.manifest`. Wanneer `uhura.exe` vanaf een `\\wsl.localhost\...` UNC-pad start (of in Windows' SxS Activation Context Cache zit), slaat `csrss.exe` het manifest over en valt ANSI terug op `CP1252` (`"â€”"` mojibake). Converteer UTF-8 altijd expliciet op een vaste stackbuffer met `MultiByteToWideChar(CP_UTF8, ...)` naar native UTF-16 `*W`-functies (`DrawTextW`, `CreateFontW`, `MessageBoxW`), zet `OBJECT_DEPENDS` op `.rc -> .manifest` in CMake, en houd bij `DrawTextW` rekening met het feit dat `DT_VCENTER` alléén met `DT_SINGLELINE` werkt.
