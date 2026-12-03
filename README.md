@@ -1,6 +1,41 @@
-# UHURA — Robuuste Low-Latency Intercom (Embedded C23 voor ESP32 & Linux)
+# UHURA — Robuuste Low-Latency Familie-Intercom (Embedded C23 voor ESP32, Linux & Windows 11)
 
-**UHURA** (vernoemd naar communicatie-officier *Lt. Uhura* van de *USS Enterprise*, met pakket-header `'UHUR'`) is een lichtgewicht, betrouwbaar en razendsnel opstartend **Push-to-Talk intercomsysteem** voor zowel **ESP32-hardware** (met I2S-audio, fysieke knoppen en LEDs) als **Linux** (`x86_64`, Raspberry Pi, NVIDIA Jetson).
+**UHURA** (vernoemd naar communicatie-officier *Lt. Uhura* van de *USS Enterprise*, met interne pakket-header `'UHUR'`) is een lichtgewicht, eind-tot-eind versleuteld en razendsnel opstartend **Push-to-Talk & Welzijns-intercomsysteem** voor **ESP32-hardware** (met I2S-audio, fysieke knoppen en LEDs), **Linux** (`x86_64`, Raspberry Pi, NVIDIA Jetson) en **Windows 11** (`uhura.exe` zonder installatie of DLL's).
+
+<p align="center">
+  <img src="./docs/uhura-win11.png" alt="UHURA Native Windows 11 Intercom Client" width="472" />
+</p>
+
+---
+
+## Systeemoverzicht & Contextdiagram (Actoren & Netwerkpaden)
+
+UHURA verbindt familieleden en ruimtes automatisch via een **3-traps verbindingsladder**: lokaal Wi-Fi/LAN werkt **100% Off-Grid zonder internet**, thuisrouters prikken rechtstreeks naar elkaar open (*Direct WAN Hole-Punching*), en achter strenge 4G CGNAT of bedrijfsfirewalls neemt een eigen **Zero-Knowledge Switchboard** het naadloos over als blinde relay:
+
+```mermaid
+flowchart TB
+    subgraph HuisMa["Huis Bewoner / Oudere (Thuis-Wi-Fi)"]
+        MaBeneden["ESP32 Kastje Woonkamer (Noodvolume + 30s Far-Field Mic)"]
+        MaBoven["ESP32 Kastje Overloop (Synchrone Hele-Huis Dekking)"]
+        Schuur["Post in Schuur / Tuin (100% Off-Grid LAN)"]
+    end
+
+    subgraph Mantelzorgers["Mantelzorgers & Familie (Buitenshuis / Onderweg)"]
+        Edwin["Mantelzorger Laptop (uhura.exe op Windows 11 / Linux)"]
+        Zus4G["Familielid Onderweg (4G Hotspot / CGNAT)"]
+    end
+
+    subgraph CloudNL["Eigen Beheer (Dual-VPS Switchboard)"]
+        SB["uhura-switchboard (Puur C23 epoll, Zero-Knowledge)"]
+    end
+
+    MaBeneden <-->|"Laag 1: Off-Grid LAN (0 ms, UDP 4710/4711)"| MaBoven
+    MaBeneden <-->|"Laag 1: Off-Grid LAN (werkt zonder internet!)"| Schuur
+    Edwin <-->|"Laag 2: Direct WAN Hole-Punch (P2P E2E AEAD)"| MaBeneden
+    Edwin <-->|"15s Registratie (Cookie-beveiligd)"| SB
+    MaBeneden <-->|"15s Registratie + NAT Keepalive"| SB
+    Zus4G <-->|"Laag 3: Blinde 16B Relay over 4G CGNAT"| SB
+```
 
 ---
 
@@ -48,10 +83,37 @@ Het vak van de ICT'er verschuift fundamenteel: **het intypen van regels code is 
 |---|---|
 | **Doelhardware (3 Targets)** | **1. ESP32 / ESP32-S3** (8 MB PSRAM, I2S mics + DAC, `MCP23017` knoppen/LEDs)<br>**2. Linux Native** (`x86_64` PC/server, `aarch64` Raspberry Pi & NVIDIA Jetson)<br>**3. Windows 11 Native** (standalone `~955 KB` `uhura.exe` zonder externe DLL's, zie [docs/DESIGN_WINDOWS_CLIENT.md](./docs/DESIGN_WINDOWS_CLIENT.md)) |
 | **Audioprofiel (Wi-Fi & 4G)** | **Opus `36 kbps`** (`48 kHz` mono, `20 ms` frames = `960` samples/pakket, **`50 pkt/s`**), zelfherstellende **`80 ms` jitterbuffer** met actieve in-band **LBRR FEC** en **PLC** |
-| **Beveiliging & Off-Grid LAN** | **Monocypher 4.0.2** (`X25519` + `XChaCha20-Poly1305` + `BLAKE2b` header-maskering): ~118B Zero-Magic spraakpakketten + `108B` Multi-NIC `LAN_BEACON` (poort `4710`) |
+| **Beveiliging & Off-Grid LAN** | **Monocypher 4.0.2** (`X25519` + `XChaCha20-Poly1305` + `BLAKE2b` header-maskering): ~`134 B` Zero-Magic UDP-spraakpakketten + `108 B` Multi-NIC `LAN_BEACON` (poort `4710`) |
 | **Geheugenmodel** | **0 dynamische allocaties (`malloc`/`free`)** — zowel `core/` als de Linux- en Windows-HAL draaien 100% op statische en stack-begrensde buffers |
 | **Externe Dependencies** | **Alleen `libopus`** (plus 2 losse C-bestanden `monocypher.c/.h` direct in `src/core/crypto/` — **0 zware frameworks of OpenSSL**) |
 | **Codeerstandaard** | Strikte **C23** (`-Wall -Wextra -Werror -Wpedantic -Wconversion -Wvla`), expliciet `_Owned` / `_Loaned` eigenaarschap, Strong Types, Parameter Object Pattern en **0 globale variabelen** |
+
+---
+
+## Pakketgroottes, Bandbreedte & 4G Dataverbruik (24/7 Standby vs. Spreken)
+
+Is het duur om een UHURA-post **24 uur per dag online te houden via een 4G-simkaartje** (bijvoorbeeld als backup-verbinding bij een oudere thuis, in een camper of op een buitenlocatie)? **Nee — in rust verbruikt UHURA minder dan `1 kilobit per seconde` (`~165 tot 240 MB per hele maand`):**
+
+### 1. Exacte Pakketgroottes (`'UHUR'` v2 + `20 ms` Opus @ `36 kbps`)
+Mobiele 4G-providers rekenen altijd inclusief de **`28 bytes` IPv4+UDP-header** (`20 B IPv4 + 8 B UDP`) bovenop de versleutelde UDP-payload:
+
+| Pakkettype | Interval / Tempo | UDP-payload | Totaal op de draad (incl. `28 B` IPv4+UDP) | Opbouw |
+|---|---|---:|---:|---|
+| **Spraak (`AUDIO`, Direct LAN/WAN)** | `50 pkt/s` *(alléén tijdens spreken)* | **~`134 B`** | **~`162 B`** | `12 B` gemaskeerde header + `16 B` inner-header + `~90 B` Opus (`20 ms`) + `16 B` Poly1305 MAC |
+| **Spraak via Switchboard (`SB_RELAY`)** | `50 pkt/s` *(alléén tijdens spreken)* | **~`150 B`** | **~`178 B`** | `16 B` blinde Relay-header + `~134 B` `'UHUR'` v2 pakket |
+| **Peer NAT-Heartbeat (`HEARTBEAT`)** | Elke **`5 s`** per online peer | **`44 B`** | **`72 B`** | Leeg `'UHUR'` v2 controlepakket (`12 + 16 + 0 + 16 B`) |
+| **Switchboard Keepalive (`SB_REGISTER`)** | Elke **`15 s`** (Client → VPS) | **`188 B`** | **`216 B`** | `32 B` prefix + `28 B` auth/cookie + `112 B` E2E `NodeCard` + `16 B` MAC |
+| **Switchboard Peer-lijst (`SB_PEER_LIST`)** | Elke **`15 s`** (VPS → Client) | **`52 B + N×118 B`** | **`80 B + N×118 B`** | Voor een kring van 3 posten (`N = 2` andere peers): `288 B` UDP / **`316 B`** totaal |
+| **Off-Grid `LAN_BEACON` *(alleen lokaal)*** | Elke **`5 s`** op lokaal Wi-Fi/LAN | **`108 B`** | **`136 B`** | Blijft strikt op het eigen thuisnetwerk (`UDP 4710`, gaat **nooit** over 4G/WAN) |
+
+### 2. Rekenvoorbeeld 4G-Dataverbruik (Kring van 3 posten continu online)
+- **24/7 Standby (niemand praat — microfoons 100% gesloten):**
+  - Switchboard registratie + antwoord elke `15 s`: `(216 + 316) B / 15 s` = **`35,5 bytes/s`**
+  - Peer NAT-heartbeats elke `5 s` (2 peers uit + 0..2 peers in): `144 .. 288 B / 5 s` = **`28,8 .. 57,6 bytes/s`**
+  - **Totaal in rust:** **`~64 tot 93 bytes/s` (`0,5 – 0,75 kbit/s`)** → **`~0,33 MB per uur`** → **`~5,5 tot 8,0 MB per dag`** → slechts **`~165 tot 240 MB per maand`** bij 24/7 continu gebruik! *(Een goedkoop IoT- of prepaid-simkaartje van 500 MB/maand is dus al ruim voldoende).*
+- **Tijdens actief spreken (`50 pakketjes/s`):**
+  - `50 pkt/s × ~162 B` (Direct) tot `~178 B` (Relay) = **`~8,1 tot 8,9 KB/s` (`~65 – 71 kbit/s`)**.
+  - **1 minuut spreken (of 2× 30s welzijns-luisteren)** kost slechts **`~0,50 MB`** (`500 KB`).
 
 ---
 
@@ -172,11 +234,11 @@ Voor verbinding tussen verschillende huishoudens of over 4G kun je `uhura-switch
 
 Zie [docs/REQUIREMENTS_AND_ROADMAP.md](./docs/REQUIREMENTS_AND_ROADMAP.md) voor de volledige onderbouwing per fase:
 
-- [x] **Fase 1 — Pure C23 Kern, "Roep & 30s Luisteren" & Linux Intercom:** Zero-`malloc` Opus 48 kHz / 10 ms, `'UHUR'` protocol met `ChallengeNonce`, Far-Field AGC + noodvolume-override en Linux ALSA/UDP app.
-- [x] **Fase 2a — Native Windows 11 Client (`uhura.exe`):** Losse standalone Windows GUI-executable (`~911 KB` incl. `libopus` + *Monocypher*, `0` externe DLL's, on-demand microfoonopening) met `[Kopieer Code]` knop en live `LAN`/`Direct`/`Relay` pad-indicatie.
-- [x] **Fase 4 — `'UHUR'` v2 Zero-Magic Crypto, `NodeId`, Off-Grid LAN Discovery & DoS-Trechter:** Per-datagram `XChaCha20-Poly1305` + QUIC-stijl `BLAKE2b` header-maskering (~84B pakketten, 100% packet-loss bestendig), 64-bit anti-replay met NTP-loze `BootSessionSalt` en Multi-NIC `108B` `LAN_BEACON` op UDP `4710`.
+- [x] **Fase 1 — Pure C23 Kern, "Roep & 30s Luisteren" & Linux Intercom:** Zero-`malloc` Opus `48 kHz` / `20 ms` (`50 pkt/s`, `36 kbps` met LBRR FEC), zelfherstellende `80 ms` jitterbuffer, `'UHUR'` protocol met `ChallengeNonce`, Far-Field AGC + noodvolume-override en Linux ALSA/UDP app.
+- [x] **Fase 2a — Native Windows 11 Client (`uhura.exe`):** Losse standalone Windows GUI-executable (`~955 KB` incl. `libopus` + *Monocypher*, `0` externe DLL's, high-res waitable timer, on-demand microfoonopening) met `[Kopieer Code]` knop en live `LAN`/`Direct`/`Relay` + `SB: Verbonden` indicatie.
+- [x] **Fase 4 — `'UHUR'` v2 Zero-Magic Crypto, `NodeId`, Off-Grid LAN Discovery & DoS-Trechter:** Per-datagram `XChaCha20-Poly1305` + QUIC-stijl `BLAKE2b` header-maskering (~`134 B` UDP-spraakpakketten, 100% packet-loss bestendig), 64-bit anti-replay met NTP-loze `BootSessionSalt` en Multi-NIC `108 B` `LAN_BEACON` op UDP `4710`.
 - [x] **Fase 5 — Dual-VPS Switchboard (`uhura-switchboard`), WAN Hole-Punching & Blinde Relay:** Pure C23 `epoll` server voor Ubuntu/Debian (`libc.so.6`-only, Zero-Knowledge `SbAuthTokenHex`, stateless cookie anti-amplificatie, `SIGHUP` hot-reload, `/run/uhura/status.json`) + automatische 3-traps client-padkeuze (*LAN → Direct WAN Hole-Punch → Relay*) en Dual-VPS failover (`11/11` unit-tests groen).
 - [ ] **Fase 2b — ESP32 Hardware Bring-up *(Volgende hardware-stap)*:** `platform/esp32/` (8 MB PSRAM, I2S mic/DAC, `MCP23017` knoppen & LEDs).
 - [ ] **Fase 2c — Native Android Client (`uhura.apk` via NDK C23 + `AAudio`):** Slanke ~1,5 MB Android-app op exact dezelfde `src/core/` (standaard 0%-batterij oproep-modus + optionele Foreground-Service standby voor aan de lader, zonder Firebase).
 - [ ] **Fase 3 — 3-Slots Wi-Fi, Captive Portal (ESP32), Django Dashboard & TCP-443 Eduroam Tunnel:** Webbeheer bovenop `/run/uhura/status.json` & `allowed_kringen.conf`, plus Nginx/Caddy `/tunnel` fallback.
-- [ ] **Fase 6 — Acoustic Echo Cancellation (AEC):** Handsfree full-duplex optie achter de reeds voorbereide 10 ms DSP-poort.
+- [ ] **Fase 6 — Acoustic Echo Cancellation (AEC):** Handsfree full-duplex optie achter de reeds voorbereide `20 ms` DSP-poort.

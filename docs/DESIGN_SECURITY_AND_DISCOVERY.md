@@ -27,7 +27,7 @@ Het hele beveiligings-, Kringen- en NAT-traversal ontwerp voegt **géén enkel g
 - **Tailscale DISCO** (hole-punching) begint elk pakket letterlijk met de vaste 6 bytes `"TS💬"` (`0x54 0x53 0xf0 0x9f 0x92 0xac`).
 - Strenge *Deep Packet Inspection (DPI)* firewalls herkennen en blokkeren die vaste patronen in één regel.
 
-### 2.2 Onze oplossing: Per-Datagram AEAD + QUIC-stijl *Header Protection* (~84 bytes totaal)
+### 2.2 Onze oplossing: Per-Datagram AEAD + QUIC-stijl *Header Protection* (~134 bytes bij 20 ms)
 Om zowel **100% bestand te zijn tegen UDP packet loss / reordering** als **volledig onherkenbaar ("Zero-Magic")** te zijn op Wireshark en firewalls, wordt elk UDP-pakket **volledig zelfstandig** verpakt:
 
 ```text
@@ -37,8 +37,8 @@ Om zowel **100% bestand te zijn tegen UDP packet loss / reordering** als **volle
 |         Gemaskeerd Slot/Kring-Hint (4B) + Pakket-IV (8B)      |  Bytes 0..11:
 |         (ge-XORd met BLAKE2b(HeaderKey, Poly1305Tag))         |  Lijkt 100% random!
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|         ChaCha20 Versleutelde 'UHUR' Header + Opus Frame      |  Bytes 12..N (~56B):
-|         (ca. 16B interne metadata + ~40B Opus spraak)         |  100% versleuteld
+|         ChaCha20 Versleutelde 'UHUR' Header + Opus Frame      |  Bytes 12..N (~106B):
+|         (16B interne metadata + ~90B Opus 20ms @ 36 kbps)     |  100% versleuteld
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 |                                                               |
 +                  128-bit Poly1305 Authenticatie-Tag           +  Laatste 16 Bytes:
@@ -46,13 +46,13 @@ Om zowel **100% bestand te zijn tegen UDP packet loss / reordering** als **volle
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 ```
 
-- **Totale UDP-payload tijdens spreken:** ~`12 + 56 + 16 = ~84 bytes` (tegenover ~`60 bytes` onversleuteld in v1 — slechts `24 bytes` crypto-overhead!).
+- **Totale UDP-payload tijdens spreken (`20 ms` / `50 pkt/s`):** ~`12 + 16 + 90 + 16 = ~134 bytes` (`~162 bytes` op de draad incl. `28 B` IPv4+UDP-header; slechts `24 bytes` extra crypto-overhead t.o.v. de `20 B` v1-header, en een leeg `HEARTBEAT`-pakket is exact `44 bytes` UDP-payload).
 - **100% Immuun voor Packet Loss & Reordering:**
   - Er is **géén doorlopende stream-state** tussen opeenvolgende pakketten.
   - Bij ontvangst kijkt de ontvanger eerst naar de laatste `16 bytes` (`Poly1305Tag`), berekent in één snelle `BLAKE2b`-slag het 12-byte header-masker, haalt het echte `64-bit Pakket-IV` + afzender-slot tevoorschijn en verifieert/ontsleutelt het pakket met `ChaCha20-Poly1305`.
   - Vallen er onderweg 1, 10 of 5.000 pakketten weg, of komen pakket `16` en `15` omgedraaid binnen? Elk binnenkomend pakket heeft zijn eigen IV en tag bij zich en wordt **direct op zichzelf foutloos ontsleuteld**, waarna onze `JitterBuffer` de volgorde herstelt.
 - **Nul herkenbare bytes op het netwerk ("Zero-Magic"):**
-  - Omdat de `16-byte Poly1305Tag` bij elk pakket verandert, verandert ook het masker over de eerste 12 bytes bij **elk pakket**. Op Wireshark zijn alle ~84 bytes van kop tot staart niet te onderscheiden van willekeurige ruis (of QUIC / HTTP/3 verkeer op UDP poort `443`).
+  - Omdat de `16-byte Poly1305Tag` bij elk pakket verandert, verandert ook het masker over de eerste 12 bytes bij **elk pakket**. Op Wireshark zijn alle ~134 bytes van kop tot staart niet te onderscheiden van willekeurige ruis (of QUIC / HTTP/3 verkeer op UDP poort `443`).
 
 ---
 
