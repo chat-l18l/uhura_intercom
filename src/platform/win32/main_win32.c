@@ -469,11 +469,49 @@ static void draw_led_circle(HDC hdc, int cx, int cy, int radius, COLORREF color)
     (void)DeleteObject(pen);
 }
 
+/* Bounded, zero-malloc UTF-8 -> UTF-16 converter (with legacy ANSI uhura.txt fallback) */
+static void utf8_to_wide_bounded(wchar_t *dst, size_t dst_cap, const char *utf8_src) {
+    assert(dst != NULL);
+    assert(dst_cap > 0U);
+    dst[0] = L'\0';
+    if ((utf8_src == NULL) || (utf8_src[0] == '\0')) {
+        return;
+    }
+
+    int written = MultiByteToWideChar(
+        CP_UTF8,
+        MB_ERR_INVALID_CHARS,
+        utf8_src,
+        -1,
+        dst,
+        (int)dst_cap
+    );
+    if (written <= 0) {
+        (void)MultiByteToWideChar(CP_ACP, 0U, utf8_src, -1, dst, (int)(dst_cap - 1U));
+    }
+    dst[dst_cap - 1U] = L'\0';
+}
+
+static void draw_utf8_text(HDC hdc, const char *utf8_text, RECT *rc, UINT format) {
+    assert(rc != NULL);
+    wchar_t wbuf[256];
+    utf8_to_wide_bounded(wbuf, sizeof(wbuf) / sizeof(wbuf[0]), utf8_text);
+    (void)DrawTextW(hdc, wbuf, -1, rc, format);
+}
+
+static void show_utf8_error_box(const char *utf8_msg, const char *utf8_title) {
+    wchar_t wmsg[320];
+    wchar_t wtitle[96];
+    utf8_to_wide_bounded(wmsg, sizeof(wmsg) / sizeof(wmsg[0]), utf8_msg);
+    utf8_to_wide_bounded(wtitle, sizeof(wtitle) / sizeof(wtitle[0]), utf8_title);
+    (void)MessageBoxW(NULL, wmsg, wtitle, MB_OK | MB_ICONERROR);
+}
+
 static void draw_button_label(HDC hdc, RECT r, COLORREF bg, COLORREF fg, const char *text) {
     draw_filled_rect(hdc, r, bg, RGB(70, 80, 95));
     (void)SetTextColor(hdc, fg);
     RECT tr = { r.left + 6, r.top, r.right - 6, r.bottom };
-    (void)DrawTextA(hdc, text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    draw_utf8_text(hdc, text, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
 /* Draws a rounded button or status box with two vertically centered single lines */
@@ -486,20 +524,18 @@ static void draw_two_line_box(HDC hdc, TwoLineBoxParams p) {
 
     (void)SelectObject(hdc, p.title_font);
     (void)SetTextColor(hdc, p.title_fg);
-    (void)DrawTextA(
+    draw_utf8_text(
         hdc,
         p.title_text,
-        -1,
         &top_rc,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS
     );
 
     (void)SelectObject(hdc, p.sub_font);
     (void)SetTextColor(hdc, p.sub_fg);
-    (void)DrawTextA(
+    draw_utf8_text(
         hdc,
         p.sub_text,
-        -1,
         &sub_rc,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS
     );
@@ -544,7 +580,7 @@ static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owne
         (void)snprintf(status_line, sizeof(status_line), "KLAAR OM TE LUISTEREN");
     }
     RECT st_rect = { 56, 16, 448, 44 };
-    (void)DrawTextA(hdc, status_line, -1, &st_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    draw_utf8_text(hdc, status_line, &st_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     const SbUplinkState sb_state = SwitchboardClient_uplink_state(&app->sb_client, now);
     const char *sb_sub_tag = "";
@@ -568,7 +604,7 @@ static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owne
         emerg_vol ? " (NOOD!)" : ""
     );
     RECT sub_rect = { 56, 43, 448, 68 };
-    (void)DrawTextA(hdc, sub_line, -1, &sub_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    draw_utf8_text(hdc, sub_line, &sub_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     /* 1b. NodeCode Bar + [Kopieer Code] Button */
     const RECT id_bar = { 16, 78, 340, 104 };
@@ -578,7 +614,7 @@ static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owne
     char code_line[64];
     (void)snprintf(code_line, sizeof(code_line), "Mijn Code: %s", app->local_node_code.chars);
     RECT code_rc = { 24, 78, 336, 104 };
-    (void)DrawTextA(hdc, code_line, -1, &code_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    draw_utf8_text(hdc, code_line, &code_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     (void)SelectObject(hdc, app->font_body);
     const bool just_copied = (now.us < app->copied_feedback_until.us);
@@ -593,12 +629,11 @@ static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owne
     /* 2. Peer List Section */
     (void)SetTextColor(hdc, RGB(156, 163, 175));
     RECT hdr_lbl = { 16, 108, 454, 130 };
-    (void)DrawTextA(
+    draw_utf8_text(
         hdc,
-        "Gevonden posten in Kring (klik om te kiezen — Groen=Online, Geel=Geluid):",
-        -1,
+        "Posten in Kring (klik = kies — Groen = Online, Geel = Geluid):",
         &hdr_lbl,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS
     );
 
     const TargetPeerMask selected = IntercomCore_selected_targets(&app->core);
@@ -644,7 +679,7 @@ static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owne
             (peer->listen_perm == LISTEN_PERM_ALLOWED) ? "  (Mag 30s luisteren)" : ""
         );
         RECT name_r = { pr.left + 34, pr.top, pr.right - 115, pr.bottom };
-        (void)DrawTextA(hdc, row_txt, -1, &name_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        draw_utf8_text(hdc, row_txt, &name_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         draw_led_circle(
             hdc,
@@ -665,10 +700,9 @@ static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owne
             online_lbl = "Relay";
         }
         RECT act_r = { pr.right - 82, pr.top, pr.right - 8, pr.bottom };
-        (void)DrawTextA(
+        draw_utf8_text(
             hdc,
             is_loud ? "GELUID!" : (is_stream ? "Luistert.." : (is_online ? online_lbl : "Offline")),
-            -1,
             &act_r,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE
         );
@@ -1183,11 +1217,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     NodeKeypair_Owned loaded_kp = {0};
     if ((WinCryptoHal_load_or_create_identity(cfg.keyfile_path, &loaded_kp) != WIN_HAL_OK) ||
         (WinCryptoHal_random_boot_salt(&app.local_boot_salt) != WIN_HAL_OK)) {
-        (void)MessageBoxA(
-            NULL,
+        show_utf8_error_box(
             "Kon UHURA sleutelbestand (uhura_node.key) niet laden of aanmaken.",
-            "UHURA Beveiligingsfout",
-            MB_OK | MB_ICONERROR
+            "UHURA Beveiligingsfout"
         );
         KringKeyring_wipe(&app.keyring);
         return 1;
@@ -1242,7 +1274,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             "Kon UDP-poort %u niet openen (draait uhura.exe al op deze poort?).",
             (unsigned int)cfg.bind_port.port
         );
-        (void)MessageBoxA(NULL, msg, "UHURA Netwerkfout", MB_OK | MB_ICONERROR);
+        show_utf8_error_box(msg, "UHURA Netwerkfout");
         IntercomCore_wipe(&app.core);
         KringKeyring_wipe(&app.keyring);
         return 1;
@@ -1301,7 +1333,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                     (unsigned int)cfg.bind_port.port,
                     suggested_port
                 );
-                (void)MessageBoxA(NULL, msg, "UHURA Poortconflict", MB_OK | MB_ICONERROR);
+                show_utf8_error_box(msg, "UHURA Poortconflict");
                 WinLanDiscovery_close(&app.discovery);
                 WinUdpTransport_close(&app.udp);
                 SwitchboardClient_wipe(&app.sb_client);
@@ -1322,25 +1354,25 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     (void)timeBeginPeriod(1U);
     (void)WinAudioHal_open_and_start(&app.audio, (WinAudioConfigParams){ .mode = cfg.audio_mode });
 
-    app.font_title = CreateFontA(
+    app.font_title = CreateFontW(
         -19, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_SWISS, "Segoe UI"
+        DEFAULT_PITCH | FF_SWISS, L"Segoe UI"
     );
-    app.font_bold = CreateFontA(
+    app.font_bold = CreateFontW(
         -15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_SWISS, "Segoe UI"
+        DEFAULT_PITCH | FF_SWISS, L"Segoe UI"
     );
-    app.font_body = CreateFontA(
+    app.font_body = CreateFontW(
         -14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_SWISS, "Segoe UI"
+        DEFAULT_PITCH | FF_SWISS, L"Segoe UI"
     );
-    app.font_mono = CreateFontA(
+    app.font_mono = CreateFontW(
         -13, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        FIXED_PITCH | FF_MODERN, "Consolas"
+        FIXED_PITCH | FF_MODERN, L"Consolas"
     );
 
     WNDCLASSEXW wc;
@@ -1357,13 +1389,18 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     (void)AdjustWindowRect(&win_rc, style, FALSE);
 
-    wchar_t title_w[96];
+    wchar_t w_local_name[64];
+    wchar_t w_primary_kring[64];
+    utf8_to_wide_bounded(w_local_name, sizeof(w_local_name) / sizeof(w_local_name[0]), app.local_name);
+    utf8_to_wide_bounded(w_primary_kring, sizeof(w_primary_kring) / sizeof(w_primary_kring[0]), app.primary_kring);
+
+    wchar_t title_w[160];
     (void)_snwprintf(
         title_w,
         sizeof(title_w) / sizeof(title_w[0]),
-        L"UHURA Intercom \x2014 %hs (Kring: %hs)",
-        app.local_name,
-        app.primary_kring
+        L"UHURA Intercom \x2014 %ls (Kring: %ls)",
+        w_local_name,
+        w_primary_kring
     );
 
     app.next_tick_us   = win_monotonic_us(&app).us + (uint64_t)WIN_FRAME_STEP_US;
