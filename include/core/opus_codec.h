@@ -24,7 +24,7 @@ typedef enum {
 
 typedef enum {
     ENCODER_PROFILE_DESKTOP_DEFAULT = 0, /* Complexity 5, Fullband hybrid (default on PC) */
-    ENCODER_PROFILE_MCU_SPEECH_FAST = 1  /* Complexity 1, 8 kHz Wideband SILK HD Speech (ESP32) */
+    ENCODER_PROFILE_MCU_SPEECH_FAST = 1  /* Complexity 0, 8 kHz Wideband SILK HD Speech (ESP32) */
 } EncoderCpuProfile;
 
 typedef enum {
