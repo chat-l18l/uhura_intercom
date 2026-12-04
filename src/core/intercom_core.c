@@ -346,8 +346,9 @@ NODISCARD CoreError IntercomCore_init(
                                : params.opus_bitrate;
 
     const CodecError enc_err = OpusEncoder_init(&ctx->encoder, (OpusEncoderConfigParams){
-        .bitrate  = bitrate,
-        .fec_mode = params.fec_mode
+        .bitrate     = bitrate,
+        .fec_mode    = params.fec_mode,
+        .cpu_profile = params.encoder_profile
     });
     if (enc_err != CODEC_OK) {
         return CORE_ERR_CODEC_INIT;

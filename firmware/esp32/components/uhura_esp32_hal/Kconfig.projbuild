@@ -1,0 +1,37 @@
+menu "UHURA Multi-Board & Bring-Up Configuration"
+
+    choice UHURA_BOARD_SELECT
+        prompt "Target ESP32 Hardware Board Profile"
+        default UHURA_BOARD_LOUDER_ESP32_H9
+        help
+            Selects the declarative hardware descriptor (pinout, codec/amp,
+            supply-voltage divider, and PSRAM safety constraints).
+
+        config UHURA_BOARD_LOUDER_ESP32_H9
+            bool "Sonocotta Louder-ESP32 (Rev H9 — ESP32-WROVER-IE + TAS5805M)"
+
+        config UHURA_BOARD_CUSTOM_PROTO
+            bool "UHURA Custom Intercom Prototype (ESP32-S3 + GPIO DAC + MCP23017)"
+    endchoice
+
+    choice UHURA_BRINGUP_STAGE
+        prompt "Hardware Bring-Up Stage"
+        default UHURA_STAGE_B1_BOOT_BENCH
+        help
+            Phased hardware bring-up selector so every board layer can be
+            verified independently before activating full networking/audio.
+
+        config UHURA_STAGE_B1_BOOT_BENCH
+            bool "Step B1: Safe Boot, SRAM/PSRAM Proof, VDD_ADC & 20ms Core Benchmark"
+
+        config UHURA_STAGE_B2_SOUND_CHIP
+            bool "Step B2: Shared I2C Scan, TAS5805M Init & Pop-Free Chime/Sine"
+
+        config UHURA_STAGE_B3_INPUT_CAPTURE
+            bool "Step B3: Buttons (SW4/MCP23017) & Mic Capture / Synth Loopback"
+
+        config UHURA_STAGE_B4_FULL_INTERCOM
+            bool "Step B4: Full Encrypted UHURA Intercom (Wi-Fi + LAN_BEACON + Switchboard)"
+    endchoice
+
+endmenu

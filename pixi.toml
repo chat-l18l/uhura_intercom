@@ -14,6 +14,14 @@ test = { cmd = "ctest --test-dir build --output-on-failure", depends-on = ["buil
 
 clean = "rm -rf build build-debug build-win"
 
+# Multi-board ESP32 firmware tasks (uses local ~/esp/esp-idf in WSL; isolated sdkconfig per board!)
+esp-build-louder   = "bash -lc '. ~/esp/esp-idf/export.sh >/dev/null && idf.py -C firmware/esp32 -B firmware/esp32/build-louder_esp32 -D SDKCONFIG=build-louder_esp32/sdkconfig -D SDKCONFIG_DEFAULTS=\"sdkconfig.defaults;boards/louder_esp32_h9.defaults\" build'"
+esp-size-louder    = "bash -lc '. ~/esp/esp-idf/export.sh >/dev/null && idf.py -C firmware/esp32 -B firmware/esp32/build-louder_esp32 -D SDKCONFIG=build-louder_esp32/sdkconfig size'"
+esp-flash-louder   = "bash -lc '. ~/esp/esp-idf/export.sh >/dev/null && idf.py -C firmware/esp32 -B firmware/esp32/build-louder_esp32 -D SDKCONFIG=build-louder_esp32/sdkconfig flash'"
+esp-monitor-louder = "bash -lc '. ~/esp/esp-idf/export.sh >/dev/null && idf.py -C firmware/esp32 -B firmware/esp32/build-louder_esp32 -D SDKCONFIG=build-louder_esp32/sdkconfig monitor'"
+esp-flash-monitor  = "bash -lc '. ~/esp/esp-idf/export.sh >/dev/null && idf.py -C firmware/esp32 -B firmware/esp32/build-louder_esp32 -D SDKCONFIG=build-louder_esp32/sdkconfig flash monitor'"
+esp-build-custom   = "bash -lc '. ~/esp/esp-idf/export.sh >/dev/null && idf.py -C firmware/esp32 -B firmware/esp32/build-custom_s3 -D SDKCONFIG=build-custom_s3/sdkconfig -D SDKCONFIG_DEFAULTS=\"sdkconfig.defaults;boards/uhura_custom_s3.defaults\" build'"
+
 [dependencies]
 cmake = ">=3.28,<5"
 ninja = ">=1.11,<2"

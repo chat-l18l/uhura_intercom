@@ -6,6 +6,11 @@ build/
 build-*/
 cmake-build-*/
 compile_commands.json
+firmware/esp32/build*/
+firmware/esp32/.opus-cache/
+firmware/esp32/sdkconfig
+firmware/esp32/sdkconfig.old
+firmware/esp32/dependencies.lock
 
 # Compiled artifacts
 *.o

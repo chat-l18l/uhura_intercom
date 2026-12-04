@@ -104,12 +104,13 @@ typedef struct {
 } PendingListenChallenge;
 
 typedef struct {
-    StationId     local_station;
-    BitrateBps    opus_bitrate;
-    InbandFecMode fec_mode;
-    SlotCount     jitter_prefetch;
-    SlotCount     hangover_frames;
-    ChimeMode     chime_mode;
+    StationId         local_station;
+    BitrateBps        opus_bitrate;
+    InbandFecMode     fec_mode;
+    EncoderCpuProfile encoder_profile;
+    SlotCount         jitter_prefetch;
+    SlotCount         hangover_frames;
+    ChimeMode         chime_mode;
 } IntercomConfigParams;
 
 typedef struct {

@@ -43,7 +43,14 @@ NODISCARD CodecError OpusEncoder_init(
 
     (void)opus_encoder_ctl(enc, OPUS_SET_BITRATE((opus_int32)params.bitrate.bps));
     (void)opus_encoder_ctl(enc, OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
-    (void)opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(5));
+    if (params.cpu_profile == ENCODER_PROFILE_MCU_SPEECH_FAST) {
+        /* Pure SILK Wideband (8 kHz HD Voice, Complexity 0): skips ultrasonic CELT pass
+         * & multi-survivor trellis while putting 100% of 36 kbps + LBRR FEC into speech! */
+        (void)opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(0));
+        (void)opus_encoder_ctl(enc, OPUS_SET_MAX_BANDWIDTH(OPUS_BANDWIDTH_WIDEBAND));
+    } else {
+        (void)opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(5));
+    }
     (void)opus_encoder_ctl(enc, OPUS_SET_DTX(0));
     (void)opus_encoder_ctl(enc, OPUS_SET_INBAND_FEC((params.fec_mode == FEC_ENABLED) ? 1 : 0));
     (void)opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC((params.fec_mode == FEC_ENABLED) ? 15 : 0));

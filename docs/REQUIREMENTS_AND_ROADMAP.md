@@ -126,10 +126,14 @@ Elke fase heeft een heldere afbakening, een eigen kort detail-ontwerp vooraf, en
   - Multi-NIC `108 B` `LAN_BEACON` discovery op UDP poort `4710` (`SIOCGIFCONF` op Linux, `GetIpAddrTable` op Windows 11, directe Unicast-Echo reply `< 100 ms`) + persistente `uhura_node.key` opslag via `getrandom()` / `BCryptGenRandom()`.
   - Volledig bewezen in `test_crypto_beacon` en `test_wire_crypto` (`9/9` suites groen in `0,04 s`).
 
-### Fase 2b — ESP32 Hardware Bring-up (I2S, PSRAM & `MCP23017`) *(Nu aan de beurt!)*
-- **Onderdelen:**
-  - Multi-target build-opzet zodat `src/core/` (inclusief `'UHUR'` v2 crypto en `lan_beacon.c`!) zonder kopieerwerk direct in ESP-IDF (`idf.py`) compileert.
-  - `src/platform/esp32/`: `IntercomCore_Owned` in de 4 MB gemapte PSRAM, `SpscPcmRing_Owned` + DMA in interne SRAM, `audio_i2s.c`, `control_mcp23017.c`, NVS-opslag voor `NodeKeypair_Owned` en `net_lwip_udp.c` (inclusief `LAN_BEACON` op poort `4710` zodat ESP32, Linux en Windows 11 direct met zijn drieën op het LAN praten!).
+### Fase 2b — Multi-Board ESP32 Hardware Bring-up (`Louder-ESP32 H9` → Eigen Board) *(In uitvoering: Stap B1 ✅ op hardware, Stap B2 volgende — zie [DESIGN_ESP32_BRINGUP.md](./DESIGN_ESP32_BRINGUP.md))*
+- **Onderdelen & Voortgang:**
+  - **Multi-Board ESP-IDF v6.1 opzet *(Voltooid ✅)*:** Zelfstandig `firmware/esp32/` project + modulaire **Multi-Board profielen** (`boards/louder_esp32_h9.defaults` + `board_louder_esp32_h9.c` actief, en `board_uhura_custom_proto.c` klaar voor het latere definitieve intercomboard), waarbij `src/core/` zonder kopieerwerk 1-op-1 meecompileert (`423 KB` `.bin`).
+  - **Stapsgewijze Bring-up (`Stap B1 t/m B4`):**
+    1. **Stap B1 — Boot, PSRAM/SRAM & Core Benchmark *(Voltooid & bewezen op Louder-ESP32 H9 `COM8` ✅)*:** Bevestigde `ESP32-D0WD-V3 (v3.1)` met `8 MB` QIO Flash + `8 MB` Quad PSRAM @ `80 MHz`, `SpscPcmRing_Owned` in interne SRAM (`0x3ffbb510`, `203 KB` DMA-SRAM vrij), `IntercomCore_Owned` in gemapte PSRAM (`0x3f800000`, `3,38 MB` PSRAM vrij), `VDD_ADC` = `4,95 V` (USB-C `25%` volumecap), en real-time `20 ms` Fixed-Point Opus + Monocypher cyclus op **`3,48 ms` RX (`17,3%`)** en **`11,96 ms` TX (`59,7%`)** met zero VLA's en zero `malloc`.
+    2. **Stap B2 — `I2C` Scan + TI `TAS5805M` Sound Chip *(Volgende stap bij hervatten!)*:** Gedeelde `I2cBus_Owned` (`GPIO21`/`27`) met adres-scanner, strikte `I2S0` klok-vóór-`PDN#` (`GPIO33`) opstartsequentie, automatische USB-C volumebegrenzing en pop-vrije UHURA-chime / `440 Hz` testtoon via `SW4` (`GPIO0`) en UART.
+    3. **Stap B3 — Knoppen & Audio-Capture:** Onboard `SW4` (`GPIO0`) + optionele `MCP23017` op gedeelde I²C-bus, en zowel synthetische TX-testtoon (voor onbestukte mic-header) als live 24-bit `I2S` MEMS-capture (`GPIO13`).
+    4. **Stap B4 — Volledige Intercom op Wi-Fi:** NVS `NodeKeypair_Owned` opslag (met NVS-schrijftest tijdens lopende audio!), Off-Grid `LAN_BEACON` (`4710`) en versleutelde `'UHUR'` v2 spraak + Switchboard tussen **Louder-ESP32**, **Windows 11 (`uhura.exe`)** en **Linux (`uhura`)**.
 
 ### Fase 3 — 3-Slots Wi-Fi & Veilig Captive Portal op ESP32
 - **Doel:** Het ESP32-kastje kan zonder hercompileren van jouw werkbank naar het huis van je moeder verhuizen.

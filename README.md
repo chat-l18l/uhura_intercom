@@ -209,19 +209,23 @@ Voor verbinding tussen verschillende huishoudens of over 4G kun je `uhura-switch
 │   ├── DESIGN_CARE_LISTEN.md        # Ontwerp & beveiliging 30s "Roep & Luister" welzijnscheck
 │   ├── DESIGN_WINDOWS_CLIENT.md     # Architectuur standalone Windows 11 client (uhura.exe)
 │   ├── DESIGN_SECURITY_AND_DISCOVERY.md # 'UHUR' v2 Zero-Magic crypto, DoS-trechter & Kringen
+│   ├── DESIGN_ESP32_BRINGUP.md      # Multi-Board ESP32 architectuur & 4-staps bring-up plan
 │   ├── HANDLEIDING_VOOR_ZUS.md      # Korte niet-technische gebruikersgids voor Windows
 │   ├── REQUIREMENTS_AND_ROADMAP.md  # Architectuurbesluiten, Kringen, Android & ESP32-plan
 │   └── PROJECT_LOG_BLOG_NOTES.md    # Verhaallijnen & ontwerpafwegingen (hexnut.net / Elektor)
-├── pixi.toml                        # Multi-arch + MinGW-w64 cross-compile dependencies
+├── firmware/
+│   └── esp32/                       # ESP-IDF v6.1 Multi-Board project (Louder-ESP32 H9 + eigen PCB)
+├── pixi.toml                        # Multi-arch, MinGW-w64 & ESP-IDF build/flash taken
 ├── CMakeLists.txt                   # Strikte C23 build & CTest configuratie (Server & Clients)
 ├── uhura.txt.example                # Voorbeeld dubbelklik-configuratie naast uhura.exe
 ├── include/
 │   ├── core/                        # 100% OS-vrije headers, Strong Types, _Owned & _Loaned
-│   └── platform/                    # Smalle Linux & Win32 HAL-interfaces
+│   └── platform/                    # Smalle Linux, Win32 & Multi-Board ESP32 HAL-interfaces
 ├── src/
 │   ├── core/                        # Pure protocol-, Switchboard-, crypto-, DSP- & Opus-kern
 │   │   └── crypto/                  # Monocypher 4.0.2 (X25519, XChaCha20-Poly1305, BLAKE2b)
 │   └── platform/
+│       ├── esp32/                   # Multi-board ESP32 HAL (boards/, VDD_ADC, SRAM/PSRAM)
 │       ├── linux/                   # Linux Multi-NIC LAN, WAN Switchboard, ALSA & CLI
 │       ├── linux_server/            # Pure C23 epoll Switchboard-server (uhura-switchboard)
 │       └── win32/                   # Windows 11 Multi-NIC LAN, WAN Switchboard, WinMM & GUI
@@ -238,7 +242,7 @@ Zie [docs/REQUIREMENTS_AND_ROADMAP.md](./docs/REQUIREMENTS_AND_ROADMAP.md) voor 
 - [x] **Fase 2a — Native Windows 11 Client (`uhura.exe`):** Losse standalone Windows GUI-executable (`~955 KB` incl. `libopus` + *Monocypher*, `0` externe DLL's, high-res waitable timer, on-demand microfoonopening) met `[Kopieer Code]` knop en live `LAN`/`Direct`/`Relay` + `SB: Verbonden` indicatie.
 - [x] **Fase 4 — `'UHUR'` v2 Zero-Magic Crypto, `NodeId`, Off-Grid LAN Discovery & DoS-Trechter:** Per-datagram `XChaCha20-Poly1305` + QUIC-stijl `BLAKE2b` header-maskering (~`134 B` UDP-spraakpakketten, 100% packet-loss bestendig), 64-bit anti-replay met NTP-loze `BootSessionSalt` en Multi-NIC `108 B` `LAN_BEACON` op UDP `4710`.
 - [x] **Fase 5 — Dual-VPS Switchboard (`uhura-switchboard`), WAN Hole-Punching & Blinde Relay:** Pure C23 `epoll` server voor Ubuntu/Debian (`libc.so.6`-only, Zero-Knowledge `SbAuthTokenHex`, stateless cookie anti-amplificatie, `SIGHUP` hot-reload, `/run/uhura/status.json`) + automatische 3-traps client-padkeuze (*LAN → Direct WAN Hole-Punch → Relay*) en Dual-VPS failover (`11/11` unit-tests groen).
-- [ ] **Fase 2b — ESP32 Hardware Bring-up *(Volgende hardware-stap)*:** `platform/esp32/` (8 MB PSRAM, I2S mic/DAC, `MCP23017` knoppen & LEDs).
+- [ ] **Fase 2b — Multi-Board ESP32 Hardware Bring-up *(In uitvoering — zie [DESIGN_ESP32_BRINGUP.md](./docs/DESIGN_ESP32_BRINGUP.md))*:** Stap B1 (8 MB PSRAM/SRAM-bewijs, `VDD_ADC` USB-C bewaking en real-time `20 ms` Fixed-Point Opus + AEAD op `3,48 ms` RX / `11,96 ms` TX) bewezen op **Sonocotta Louder-ESP32 H9**; volgende stap is Stap B2 (`TAS5805M` I²C/I²S chime) → Stap B3/B4 (Wi-Fi live intercom).
 - [ ] **Fase 2c — Native Android Client (`uhura.apk` via NDK C23 + `AAudio`):** Slanke ~1,5 MB Android-app op exact dezelfde `src/core/` (standaard 0%-batterij oproep-modus + optionele Foreground-Service standby voor aan de lader, zonder Firebase).
 - [ ] **Fase 3 — 3-Slots Wi-Fi, Captive Portal (ESP32), Django Dashboard & TCP-443 Eduroam Tunnel:** Webbeheer bovenop `/run/uhura/status.json` & `allowed_kringen.conf`, plus Nginx/Caddy `/tunnel` fallback.
 - [ ] **Fase 6 — Acoustic Echo Cancellation (AEC):** Handsfree full-duplex optie achter de reeds voorbereide `20 ms` DSP-poort.

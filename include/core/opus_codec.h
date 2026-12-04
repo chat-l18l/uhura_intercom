@@ -23,6 +23,11 @@ typedef enum {
 } InbandFecMode;
 
 typedef enum {
+    ENCODER_PROFILE_DESKTOP_DEFAULT = 0, /* Complexity 5, Fullband hybrid (default on PC) */
+    ENCODER_PROFILE_MCU_SPEECH_FAST = 1  /* Complexity 1, 8 kHz Wideband SILK HD Speech (ESP32) */
+} EncoderCpuProfile;
+
+typedef enum {
     CODEC_OK = 0,
     CODEC_ERR_STATE_TOO_SMALL,
     CODEC_ERR_INVALID_CONFIG,
@@ -43,8 +48,9 @@ typedef struct {
 
 /* Parameter Object Pattern (Rule 7) */
 typedef struct {
-    BitrateBps    bitrate;
-    InbandFecMode fec_mode;
+    BitrateBps        bitrate;
+    InbandFecMode     fec_mode;
+    EncoderCpuProfile cpu_profile;
 } OpusEncoderConfigParams;
 
 typedef struct {
