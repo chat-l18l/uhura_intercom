@@ -1,11 +1,12 @@
 # Ontwerp: Multi-Board ESP32 Architectuur & Stapsgewijze Hardware Bring-up (`Fase 2b`)
 
-> **Actuele Status (2026-12-05 — Stap B2a ✅, B2b ✅ en B2c ✅ op hardware; volgende: Stap B3):**
+> **Actuele Status (2026-12-05 — Stap B2 ✅ en Stap B3 ✅ volledig op hardware; volgende: Stap B4):**
 > - **Voltooid (`Stap B1 ✅`):** Multi-board ESP-IDF v6.1 architectuur (`firmware/esp32/` + `src/platform/esp32/`), zero-VLA/zero-`malloc` Fixed-Point `Opus 1.5.2` + *Monocypher* integratie, `VDD_ADC` (`GPIO36`) USB-C voedingsbewaking en real-time `20 ms` benchmark zijn **op het fysieke Sonocotta Louder-ESP32 H9 board (`COM8`) geflasht en 100% geslaagd** (`RX: 3,48 ms / 17,3%`, `TX: 11,96 ms / 59,7%`, `203 KB` vrije DMA-SRAM, `3,38 MB` vrije PSRAM).
 > - **Stap B2a ✅ (2026-12-05):** I²S0 full-duplex klok (APLL, `auto_clear`) loopt vóór `PDN#`, `TAS5805M` gevonden op **`0x2D`**, `DIE_ID = 0x00`, reset-defaults bevestigd, `DEEP SLEEP`, nul faults, en **bewezen dat `GPIO33` (`PDN#`) de chip echt uitschakelt**. Zie [Stap B2a resultaten](#stap-b2a--resultaten-op-hardware-2026-12-05).
 > - **Stap B2b ✅ (2026-12-05):** datasheet-conforme start (§7.5.3.1: Hi-Z → 5 ms → FAULTZ-pin → volume → `FAULT_CLEAR` → Play), `POWER_STATE = PLAY`, `FS_MON` 48 kHz, BCLK-ratio 64, `DIG_VOL 0x60` (−24 dB USB-C-plafond), 0 faults, eerste `440 Hz`-toon als 50/50 blokken zonder onderbreking. Zie [Stap B2b resultaten](#stap-b2b--resultaten-op-hardware-2026-12-05).
 > - **Stap B2c ✅ (2026-12-05):** UART-menu (`[c]` chime via core `DuplexGate`, `[4]`, `[+]`/`[-]`, `[m]`, `[f]`, `[x]`, `[r]`), core-chime met 5 ms fades (ook Linux/Win11), volume nooit boven USB-C-plafond, **A2.4 bewezen**: geïnjecteerde I²C-fout → Hi-Z + `PDN#` laag zonder reboot, `[r]` herstart naar Play. Zie [Stap B2c resultaten](#stap-b2c--resultaten-op-hardware-2026-12-05).
-> - **Volgende stap bij hervatten (`Stap B3`):** audio-capture (`GPIO13` I²S-MEMS of synthetische TX-toon), 2 s opnemen/terugluisteren, `SW4` / optionele `MCP23017`.
+> - **Stap B3 (2026-12-05):** beide microfoons (U7 links + U8 rechts) automatisch gedetecteerd via GPIO13 pull-down, capture 0 overruns, opnemen/afspelen 100/100 frames, Opus-loopback op het B4-profiel: encode gem. **7,4 ms**, decode **2,7 ms**, **85 B**/pakket. Zie [Stap B3 resultaten](#stap-b3--resultaten-op-hardware-2026-12-05). `MCP23017`-poller uitgesteld tot de expander is gesoldeerd.
+> - **Volgende stap bij hervatten (`Stap B4`):** NVS-identiteit, Wi-Fi, `LAN_BEACON` en live `'UHUR'` v2-spraak met Windows 11 en Linux.
 
 Dit document specificeert de modulaire **Multi-Board ESP32-architectuur** (`firmware/esp32/` + `src/platform/esp32/`) en het veilige, **stapsgewijze bring-up plan (`Stap B1 t/m B4`)** voor het UHURA-intercomsysteem.
 
@@ -319,6 +320,37 @@ Gescript getest met `flash_com.ps1 -SendKeys "c4c4-4+m4mfx4r4c"` op `COM8`:
   - `A3.2` *(zodra microfoon aanwezig)*: Lokale 2s opname-en-terugspeeltest klinkt helder, zonder brom/clipping, en stopt 100% met opnemen zodra de knop losgelaten wordt.
 
 ---
+
+#### Stap B3 — Uitgevoerd ontwerp (goedgekeurd 2026-12-05)
+- **Audiotaak** (`audio_i2s_esp32.c`):
+  - meet per RX-blok beide slots;
+  - zet bij open capture-poort de gekozen bron om naar PCM16 met de board-pre-gain (`mic_pre_gain`, Louder H9: +24 dB, verzadigend) en pusht naar `capture_ring` (SRAM). Is de ring vol, dan gaat het blok weg en telt de overrun-teller op; de taak wacht nooit;
+  - de synthetische bron (440 Hz, −20 dBFS, `ToneSynth`) wordt in dezelfde taak gemaakt, zodat het hele capturepad identiek wordt doorlopen.
+- **GPIO13 interne pull-down** (ICS-43434-datasheet: SD heeft een pull-down nodig): een lege header leest exact 0. Zo is de microfoondetectie deterministisch.
+- **Pure, host-geteste modules:**
+  - `i2s_pcm_convert.h`: slot naar PCM16, pre-gain, verzadiging, slot-activiteit;
+  - `core/pcm_meter.c`: piek/RMS in dBFS zonder libm, ASCII-balk;
+  - `core/loopback_recorder.c`: begrensde opnemen-en-afspelen-state machine, max 2,0 s, stopt bij loslaten.
+- **PSRAM-arena** `EspPsramCaptureArena_Owned` (opname plus Opus-encoder en -decoder, ~300 KB): mag in PSRAM, omdat alleen de bring-up-taak hem gebruikt, geen ISR of DMA.
+- **Stap B3** draait de volledige B2-zelftest zonder opstarttoon, daarna de microfoontest en het menu:
+  - SW4 = opnemen zolang ingedrukt;
+  - `[l]` 2 s opnemen en afspelen;
+  - `[o]` idem via Opus (36 kbps + FEC, MCU-spraakprofiel = B4);
+  - `[s]` bron wisselen; `[v]` VU-meter.
+- **Bewust geen live monitor** (microfoon direct naar speaker), want dat geeft rondzingen.
+- **`MCP23017`-poller uitgesteld** tot de expander met knoppen is gesoldeerd. De datasheet staat in `docs/datasheets/`.
+
+#### Stap B3 — Resultaten op hardware (2026-12-05)
+| Check | Gemeten op Louder-ESP32 H9 (`COM8`) |
+|---|---|
+| A3.0 detectie | **U7 links: MICROFOON** (25/25 blokken), **U8 rechts: MICROFOON** (25/25); ruisvloer ~−75 dBFS @ 0 dB gain. Bron automatisch U7. |
+| A3.0 capture-gezondheid | 100/100 en 250/250 blokken, **0 overruns**, 0 I/O-fouten, TX = RX (±1 blok in transit) |
+| Omgevingsgeluid (na HPF+AGC) | rms −58..−65 dBFS, piek −46..−55 dBFS |
+| `[l]` U7 en U8 | 2,00 s (plafond), afspelen 100/100 frames, 1 audio→stilte-overgang, 0 fouten → PASS |
+| `[o]` Opus, U7 | Encode gem. **7,4 ms** / piek 8,4 ms, decode gem. **2,7 ms** / piek 3,0 ms, **85 B** gem. / 98 B max, 0 fouten → PASS |
+| A3.1 synthetisch via Opus | 440 Hz −20 dBFS (AGC tilt naar −12 dBFS), encode gem. 8,9 ms / piek 11,7 ms, 90 B gem., afspelen 100/100 → PASS |
+
+**Bevestigd door gebruiker (A3.2):** spraak via SW4 (ingedrukt houden) en via `[o]` (Opus, B4-profiel) klinkt helder, en de opname stopt bij loslaten. Daarmee is **Stap B3 afgerond** (MCP23017-poller volgt na het solderen).
 
 ### Stap B4 — Volledige UHURA Intercom App: NVS-Identiteit, Wi-Fi, Off-Grid `LAN_BEACON` & Switchboard
 - **Hardware nodig:** Louder-ESP32 H9 met luidsprekers op Wi-Fi, samen met jouw **Windows 11 (`uhura.exe`)** en/of **Linux (`uhura`)** post!

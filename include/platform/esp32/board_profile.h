@@ -20,6 +20,7 @@ typedef struct { uint32_t mv;    } Millivolts;           /* Measured rail voltag
 typedef struct { uint16_t num; uint16_t den; } VoltageDividerScale; /* V_rail = V_adc * num / den */
 typedef struct { uint64_t us;    } ElapsedTimeUs;        /* Measured benchmark duration */
 typedef struct { uint32_t bytes; } MemoryBytes;          /* Free heap / stack watermark */
+typedef struct { uint8_t  db;    } MicPreGainDb;         /* Digital mic pre-gain: 0/6/12/18/24 dB */
 
 typedef enum {
     BOARD_ID_SONOCOTTA_LOUDER_ESP32_H9 = 1,
@@ -61,6 +62,7 @@ typedef struct {
     GpioPin             i2s_dout;
     OptGpioPin          i2s_din;
     OptGpioPin          i2s_mclk;
+    MicPreGainDb        mic_pre_gain;       /* 24-bit I2S MEMS -> PCM16 gain (6 dB steps) */
 
     /* Shared I2C control bus (TAS5805M, MCP23017, optional OLED) */
     OptGpioPin          i2c_sda;

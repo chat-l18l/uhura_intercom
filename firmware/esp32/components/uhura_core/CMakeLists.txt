@@ -17,6 +17,10 @@ idf_component_register(
         "${UHURA_ROOT}/src/core/jitter_buffer.c"
         "${UHURA_ROOT}/src/core/duplex_gate.c"
         "${UHURA_ROOT}/src/core/tone_synth.c"
+    "${UHURA_ROOT}/src/core/pcm_meter.c"
+    "${UHURA_ROOT}/src/core/loopback_recorder.c"
+        "${UHURA_ROOT}/src/core/pcm_meter.c"
+        "${UHURA_ROOT}/src/core/loopback_recorder.c"
         "${UHURA_ROOT}/src/core/intercom_core.c"
     INCLUDE_DIRS
         "${UHURA_ROOT}/include"

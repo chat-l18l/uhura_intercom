@@ -1,5 +1,6 @@
 #include "platform/esp32/audio_i2s_esp32.h"
 
+#include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #include "esp_err.h"
 #include "esp_memory_utils.h"
@@ -44,6 +45,60 @@ static void fill_next_tx_block(AudioI2s_Owned *ctx) {
     }
 }
 
+NODISCARD static MicSlot source_to_slot(MicSourceMode src) {
+    return (src == MIC_SOURCE_I2S_RIGHT) ? MIC_SLOT_RIGHT : MIC_SLOT_LEFT;
+}
+
+static void render_synth(AudioI2s_Owned *ctx) {
+    if (!ToneSynth_is_active(&ctx->synth)) {
+        const ToneSynthError err = ToneSynth_start(&ctx->synth, (ToneParams){
+            .freq     = { .hz = (uint16_t)AUDIO_SYNTH_FREQ_HZ },
+            .duration = { .ms = AUDIO_SYNTH_SEGMENT_MS },
+            .fade     = { .ms = 5U },
+            .peak     = { .q15 = (uint16_t)AUDIO_SYNTH_PEAK_Q15 }
+        });
+        assert(err == TONE_SYNTH_OK);
+        (void)err;
+    }
+    (void)ToneSynth_render(&ctx->synth, PcmFrame_loan_mut(&ctx->cap_frame));
+}
+
+/* Measures both slots, then (if the gate is open) converts + pushes one block */
+static void process_capture_block(AudioI2s_Owned *ctx) {
+    const I2sStereoWords_Loaned words = {
+        .words = ctx->rx_words, .frames = (size_t)UHURA_SAMPLES_PER_FRAME
+    };
+    for (uint32_t slot = 0U; slot < 2U; ++slot) {
+        const I2sSlotActivity act = I2sPcm_slot_activity(words, (MicSlot)slot);
+        atomic_store_explicit(&ctx->counters.slot_last_peak24[slot], act.peak_abs24,
+                              memory_order_relaxed);
+        if (act.nonzero_samples > 0U) {
+            atomic_fetch_add_explicit(&ctx->counters.slot_nonzero_blocks[slot], 1U,
+                                      memory_order_relaxed);
+        }
+    }
+
+    if (atomic_load_explicit(&ctx->capture_gate, memory_order_acquire) != (uint8_t)CAPTURE_GATE_ON) {
+        return;
+    }
+
+    PcmFrame_init_silence(&ctx->cap_frame);
+    const MicSourceMode src =
+        (MicSourceMode)atomic_load_explicit(&ctx->mic_source, memory_order_relaxed);
+    if (src == MIC_SOURCE_SYNTH_TONE) {
+        render_synth(ctx);
+    } else {
+        I2sPcm_extract_mono(words, source_to_slot(src), ctx->mic_pre_gain,
+                            PcmFrame_loan_mut(&ctx->cap_frame));
+    }
+
+    if (SpscPcmRing_push_move(ctx->capture_ring, &ctx->cap_frame) == RING_OK) {
+        atomic_fetch_add_explicit(&ctx->counters.cap_blocks, 1U, memory_order_relaxed);
+    } else {
+        atomic_fetch_add_explicit(&ctx->counters.cap_overruns, 1U, memory_order_relaxed);
+    }
+}
+
 static void audio_io_task(void *arg) {
     AudioI2s_Owned *ctx = (AudioI2s_Owned *)arg;
     assert(ctx != NULL);
@@ -66,7 +121,6 @@ static void audio_io_task(void *arg) {
         atomic_fetch_add_explicit(&ctx->counters.tx_blocks, 1U, memory_order_relaxed);
 
         if (rx != NULL) {
-            /* Step B2: RX is drained & discarded (proves duplex clock); used in Step B3 */
             size_t read = 0U;
             const esp_err_t rerr = i2s_channel_read(
                 rx, ctx->rx_words, sizeof(ctx->rx_words), &read, AUDIO_I2S_IO_TIMEOUT_MS);
@@ -74,6 +128,7 @@ static void audio_io_task(void *arg) {
                 atomic_fetch_add_explicit(&ctx->counters.io_errors, 1U, memory_order_relaxed);
             } else {
                 atomic_fetch_add_explicit(&ctx->counters.rx_blocks, 1U, memory_order_relaxed);
+                process_capture_block(ctx);
             }
         }
     }
@@ -84,11 +139,16 @@ NODISCARD AudioI2sError AudioI2s_init(AudioI2s_Owned *ctx, AudioI2sInitParams pa
     assert(params.board != NULL);
     assert(params.playback_ring != NULL);
     assert(params.playback_ring->is_initialized);
+    assert(params.capture_ring != NULL);
+    assert(params.capture_ring->is_initialized);
+    assert(params.capture_ring != params.playback_ring);
+    assert(MicPreGain_is_valid(params.board->mic_pre_gain));
 
     *ctx = (AudioI2s_Owned){0};
 
     /* Invariant #3: audio buffers, task stack and ring must never live in PSRAM */
-    if (!esp_ptr_internal(ctx) || !esp_ptr_internal(params.playback_ring)) {
+    if (!esp_ptr_internal(ctx) || !esp_ptr_internal(params.playback_ring) ||
+        !esp_ptr_internal(params.capture_ring)) {
         return AUDIO_I2S_ERR_NOT_IN_SRAM;
     }
 
@@ -128,10 +188,23 @@ NODISCARD AudioI2sError AudioI2s_init(AudioI2s_Owned *ctx, AudioI2sInitParams pa
     if (rx != NULL && i2s_channel_init_std_mode(rx, &std_cfg) != ESP_OK) {
         return AUDIO_I2S_ERR_STD_MODE_INIT;
     }
+    if (rx != NULL) {
+        /* ICS-43434 datasheet: SD needs a pull-down to discharge the tri-stated line.
+         * Absent mic -> exact zeros, which makes mic detection deterministic. */
+        const gpio_num_t din = (gpio_num_t)board->i2s_din.pin;
+        if (gpio_pullup_dis(din) != ESP_OK || gpio_pulldown_en(din) != ESP_OK) {
+            return AUDIO_I2S_ERR_STD_MODE_INIT;
+        }
+    }
 
     ctx->idf_tx_chan    = (void *)tx;
     ctx->idf_rx_chan    = (void *)rx;
     ctx->playback_ring  = params.playback_ring;
+    ctx->capture_ring   = params.capture_ring;
+    ctx->mic_pre_gain   = board->mic_pre_gain;
+    ToneSynth_init(&ctx->synth);
+    atomic_store_explicit(&ctx->mic_source, (uint8_t)MIC_SOURCE_SYNTH_TONE, memory_order_relaxed);
+    atomic_store_explicit(&ctx->capture_gate, (uint8_t)CAPTURE_GATE_OFF, memory_order_relaxed);
     ctx->is_running     = false;
     ctx->is_initialized = true;
     return AUDIO_I2S_OK;
@@ -188,6 +261,32 @@ NODISCARD AudioI2sStats AudioI2s_stats(const AudioI2s_Owned *ctx) {
         .audio_to_silence  = atomic_load_explicit(&ctx->counters.audio_to_silence,
                                                   memory_order_relaxed),
         .rx_blocks         = atomic_load_explicit(&ctx->counters.rx_blocks, memory_order_relaxed),
+        .cap_blocks        = atomic_load_explicit(&ctx->counters.cap_blocks, memory_order_relaxed),
+        .cap_overruns      = atomic_load_explicit(&ctx->counters.cap_overruns, memory_order_relaxed),
         .io_errors         = atomic_load_explicit(&ctx->counters.io_errors, memory_order_relaxed)
     };
+}
+
+NODISCARD AudioI2sSlotStats AudioI2s_slot_stats(const AudioI2s_Owned *ctx) {
+    assert(ctx != NULL);
+    AudioI2sSlotStats st = {0};
+    for (uint32_t slot = 0U; slot < 2U; ++slot) {
+        st.nonzero_blocks[slot] = atomic_load_explicit(&ctx->counters.slot_nonzero_blocks[slot],
+                                                       memory_order_relaxed);
+        st.last_peak24[slot]    = atomic_load_explicit(&ctx->counters.slot_last_peak24[slot],
+                                                       memory_order_relaxed);
+    }
+    return st;
+}
+
+void AudioI2s_set_mic_source(AudioI2s_Owned *ctx, MicSourceMode source) {
+    assert(ctx != NULL);
+    assert(source == MIC_SOURCE_SYNTH_TONE || source == MIC_SOURCE_I2S_LEFT ||
+           source == MIC_SOURCE_I2S_RIGHT);
+    atomic_store_explicit(&ctx->mic_source, (uint8_t)source, memory_order_relaxed);
+}
+
+void AudioI2s_set_capture(AudioI2s_Owned *ctx, CaptureGate gate) {
+    assert(ctx != NULL);
+    atomic_store_explicit(&ctx->capture_gate, (uint8_t)gate, memory_order_release);
 }

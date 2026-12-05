@@ -20,6 +20,7 @@ static const BoardDescriptor k_uhura_custom_proto_descriptor = {
     .i2s_dout                       = { .pin = 7U },
     .i2s_din                        = { .pin = 4 },
     .i2s_mclk                       = { .pin = -1 },
+    .mic_pre_gain                   = { .db = 24U },      /* ICS-43434 default, retune on board */
 
     .i2c_sda                        = { .pin = 8 },
     .i2c_scl                        = { .pin = 9 },

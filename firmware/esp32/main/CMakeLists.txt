@@ -4,6 +4,7 @@ idf_component_register(
     SRCS
         "${UHURA_ROOT}/src/platform/esp32/main_esp32.c"
         "${UHURA_ROOT}/src/platform/esp32/bringup_b2_esp32.c"
+        "${UHURA_ROOT}/src/platform/esp32/bringup_b3_capture.c"
     INCLUDE_DIRS
         "${UHURA_ROOT}/include"
     REQUIRES

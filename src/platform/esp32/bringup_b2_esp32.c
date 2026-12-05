@@ -56,6 +56,19 @@ enum {
     B2_FAULT_INJECT_COUNT      = 2U      /* 1st: supervision read, 2nd: Hi-Z write */
 };
 
+/* Stage B3 reuses this whole B2 flow; it skips the boot tone and adds capture */
+static const bool k_stage_b3_capture =
+#if defined(CONFIG_UHURA_STAGE_B3_INPUT_CAPTURE)
+    true;
+#else
+    false;
+#endif
+
+typedef enum {
+    BOOT_TONE_PLAY = 0,
+    BOOT_TONE_SKIP = 1
+} BootToneMode;
+
 typedef enum {
     VOLUME_STEP_DOWN = 0,
     VOLUME_STEP_UP   = 1
@@ -259,9 +272,11 @@ NODISCARD static B2aVerdict run_step_b2a(BringupTaskContext_Owned *ctx) {
            (int)board->i2s_bclk.pin, (int)board->i2s_ws.pin, (int)board->i2s_dout.pin,
            (int)board->i2s_din.pin);
     SpscPcmRing_init(&ctx->sram_audio->playback_ring);
+    SpscPcmRing_init(&ctx->sram_audio->capture_ring);
     AudioI2sError i2s_err = AudioI2s_init(&rt->audio_i2s, (AudioI2sInitParams){
         .board         = board,
-        .playback_ring = &ctx->sram_audio->playback_ring
+        .playback_ring = &ctx->sram_audio->playback_ring,
+        .capture_ring  = &ctx->sram_audio->capture_ring
     });
     if (i2s_err == AUDIO_I2S_OK) {
         i2s_err = AudioI2s_start(&rt->audio_i2s);
@@ -479,7 +494,8 @@ static void print_sound_report(SoundPlaybackReport rep, SoundKind kind) {
            pass_fail(sound_report_ok(rep, kind)));
 }
 
-NODISCARD static bool run_step_b2b(BringupTaskContext_Owned *ctx, SoundSources_Owned *src) {
+NODISCARD static bool run_step_b2b(BringupTaskContext_Owned *ctx, SoundSources_Owned *src,
+                                   BootToneMode tone_mode) {
     assert(ctx != NULL);
     EspInternalRuntime_Owned *rt = ctx->rt;
     B2bVerdict v = {0};
@@ -531,11 +547,17 @@ NODISCARD static bool run_step_b2b(BringupTaskContext_Owned *ctx, SoundSources_O
 
     /* --- [B2.8] First sound: 1.0 s 440 Hz with 5 ms fades --- */
     printf("\n[B2.8] 440 Hz, 1,0 s, -6 dBFS, 5 ms fades (luister naar de speaker!):\n");
-    const SoundPlaybackReport rep = play_sound(ctx, src, SOUND_TEST_TONE_440);
-    print_sound_report(rep, SOUND_TEST_TONE_440);
-    v.tone_blocks_ok   = (rep.pushed_frames == B2_TONE_FRAMES) &&
-                         (rep.audio_blocks == B2_TONE_FRAMES) && (rep.io_errors == 0U);
-    v.tone_no_underrun = (rep.audio_to_silence == 1U);
+    if (tone_mode == BOOT_TONE_SKIP) {
+        printf("  - Overgeslagen in stap B3 (toon blijft beschikbaar via [4]).\n");
+        v.tone_blocks_ok   = true;
+        v.tone_no_underrun = true;
+    } else {
+        const SoundPlaybackReport rep = play_sound(ctx, src, SOUND_TEST_TONE_440);
+        print_sound_report(rep, SOUND_TEST_TONE_440);
+        v.tone_blocks_ok   = (rep.pushed_frames == B2_TONE_FRAMES) &&
+                             (rep.audio_blocks == B2_TONE_FRAMES) && (rep.io_errors == 0U);
+        v.tone_no_underrun = (rep.audio_to_silence == 1U);
+    }
 
     const bool all_ok = v.play_ok && v.volume_ok && v.fs_48k_ok && v.bclk_64_ok &&
                         v.no_faults && v.fault_pin_idle && v.tone_blocks_ok && v.tone_no_underrun;
@@ -603,7 +625,7 @@ static void print_menu(void) {
     printf("  [c] UHURA-chime        [4] 440 Hz 1,0 s      [+]/[-] volume 5%% stap\n");
     printf("  [m] mute aan/uit       [f] status & registers\n");
     printf("  [x] I2C-fout injecteren (A2.4)    [r] versterker herstarten   [h] help\n");
-    printf("  Knop SW4 = UHURA-chime\n");
+    printf("  Knop SW4 = %s\n", k_stage_b3_capture ? "opnemen (zie STAP B3)" : "UHURA-chime");
     printf("============================================================================\n");
 }
 
@@ -788,6 +810,8 @@ static void handle_key(BringupTaskContext_Owned *ctx, SoundSources_Owned *src, C
         .chime_mode      = CHIME_ENABLED
     });
 
+    B3Capture_Owned b3 = {0};
+
     const ConsoleUartError cerr = ConsoleUart_init(&ctx->rt->console);
     if (cerr != CONSOLE_UART_OK) {
         printf("[WARN] UART-console init fout %d: menu niet beschikbaar\n", (int)cerr);
@@ -796,8 +820,14 @@ static void handle_key(BringupTaskContext_Owned *ctx, SoundSources_Owned *src, C
     const B2aVerdict v = run_step_b2a(ctx);
     const bool b2a_ok = print_verdict(v);
     if (b2a_ok) {
-        if (run_step_b2b(ctx, &sources)) {
+        if (run_step_b2b(ctx, &sources, k_stage_b3_capture ? BOOT_TONE_SKIP : BOOT_TONE_PLAY)) {
+            if (k_stage_b3_capture) {
+                BringupB3_init(ctx, &b3);
+            }
             print_menu();
+            if (k_stage_b3_capture) {
+                BringupB3_print_menu();
+            }
         }
     } else {
         printf("  Stap B2b overgeslagen: eerst alle B2a-checks groen.\n\n");
@@ -814,13 +844,23 @@ static void handle_key(BringupTaskContext_Owned *ctx, SoundSources_Owned *src, C
                    (cur_btn == PTT_PRESSED) ? ">>> INGEDRUKT <<<" : "LOSGELATEN");
             prev_btn = cur_btn;
             if (cur_btn == PTT_PRESSED) {
-                menu_play(ctx, &sources, SOUND_CHIME_INCOMING);
+                if (b3.is_initialized) {
+                    BringupB3_on_sw4_pressed(ctx, &b3); /* B3: push-to-record */
+                    prev_btn = BoardSafeBoot_read_onboard_ptt(&ctx->rt->safe_boot, ctx->board);
+                } else {
+                    menu_play(ctx, &sources, SOUND_CHIME_INCOMING);
+                }
             }
         }
 
         ConsoleKey key = {0};
         if (ConsoleUart_poll_key(&ctx->rt->console, &key)) {
-            handle_key(ctx, &sources, key);
+            if (!(b3.is_initialized && BringupB3_handle_key(ctx, &b3, key))) {
+                handle_key(ctx, &sources, key);
+            }
+            if (b3.is_initialized && (key.ch == 'h' || key.ch == 'H' || key.ch == '?')) {
+                BringupB3_print_menu();
+            }
         }
 
         ++tick_counter;

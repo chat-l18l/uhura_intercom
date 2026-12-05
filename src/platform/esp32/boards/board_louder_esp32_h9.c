@@ -29,6 +29,8 @@ static const BoardDescriptor k_louder_esp32_h9_descriptor = {
     .i2s_dout                       = { .pin = 22U },
     .i2s_din                        = { .pin = 13 },
     .i2s_mclk                       = { .pin = -1 },      /* TAS5805M derives PLL from BCLK */
+    .mic_pre_gain                   = { .db = 24U },      /* ICS-43434: -26 dBFS @ 94 dB SPL ->
+                                                           * speech at 30 cm lands near -26 dBFS */
 
     .i2c_sda                        = { .pin = 21 },
     .i2c_scl                        = { .pin = 27 },

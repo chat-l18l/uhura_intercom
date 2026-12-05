@@ -36,7 +36,7 @@ enum {
 /* Single compile-time stage switch (Kconfig UHURA_BRINGUP_STAGE). Both stage
  * paths are always compiled so B1 never bit-rots while B2+ is active. */
 static const bool k_stage_b2_sound_chip =
-#if defined(CONFIG_UHURA_STAGE_B2_SOUND_CHIP)
+#if defined(CONFIG_UHURA_STAGE_B2_SOUND_CHIP) || defined(CONFIG_UHURA_STAGE_B3_INPUT_CAPTURE)
     true;
 #else
     false;
@@ -47,6 +47,7 @@ static const bool k_stage_b2_sound_chip =
 static EspSramAudioArena_Owned            s_sram_audio;
 static EspInternalRuntime_Owned           s_internal_rt;
 EXT_RAM_BSS_ATTR static EspPsramAppArena_Owned s_psram_app;
+EXT_RAM_BSS_ATTR static EspPsramCaptureArena_Owned s_psram_capture; /* Step B3 */
 
 static BringupTaskContext_Owned s_task_ctx;
 
@@ -367,7 +368,7 @@ static void bringup_core_task(void *arg) {
     assert(ctx != NULL);
 
     if (k_stage_b2_sound_chip) {
-        BringupB2_run(ctx); /* Never returns */
+        BringupB2_run(ctx); /* B2 and B3 share the amp/menu flow. Never returns */
     }
 
     run_step_b1_diagnostics(ctx);
@@ -422,6 +423,7 @@ void app_main(void) {
         .sram_audio = &s_sram_audio,
         .rt         = &s_internal_rt,
         .psram_app  = &s_psram_app,
+        .psram_capture = &s_psram_capture,
         .board      = board
     };
 
