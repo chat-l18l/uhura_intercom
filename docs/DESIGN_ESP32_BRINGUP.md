@@ -548,6 +548,17 @@ Gescript getest met `flash_com.ps1 -SendKeys "c4c4-4+m4mfx4r4c"` op `COM8`:
     - Verwacht: 6 frames voortoon (120 ms, microfoon nog dicht) + 1500 frames microfoon open = 30,12 s in de toestand `AUTO_REPLY_TX`.
     - Gemeten 30,10 s; het verschil zit binnen één frame (20 ms) van de meetkorrel. De microfoon stond dus precies **30,0 s** open. Ook bewezen in `tests/test_care_listen.c` (1500 ticks).
     - Tijdens dat venster: CPU-piek 18,9 ms, 0 overruns, 0 verzendfouten, RSSI −63 dBm.
+- **Vondst en fix (`fd184d3`): All-Call na een antwoord.**
+  - Fout: na een antwoord met SW4 tijdens het venster bleef het doel op de beller staan, ook voor de volgende gewone drukken.
+  - Fix: bij het loslaten van dat antwoord gaat het doel terug naar ALLEN.
+  - Op de hardware bevestigd:
+    ```
+    SW4: luistervenster afgebroken, antwoord gaat ALLEEN naar #2
+    >>> SPREKEN -> doel: #2
+    antwoord klaar: doel terug naar ALLEN (All-Call)
+    >>> SPREKEN -> doel: ALLEN (All-Call)
+    ```
+  - Beide posten hoorden de volgende druk. Signaal −60 dBm, 0 verzendfouten, 0 overruns.
 - **Far-field-AGC in het venster:** steeds **×14–×16 (+23–24 dB)**, ook in stilte.
   - De ruisvloer vóór de AGC is rms −58..−59 dBFS, met een piek rond **−42 dBFS**. Dat ligt boven de stiltedrempel van −51 dBFS, dus de stilte-begrenzing (+6 dB) grijpt op de ESP32 **nooit** in.
   - Gevolg: **altijd maximale gevoeligheid** (wens van de gebruiker), ten koste van hoorbare ruis bij de luisteraar (rms ongeveer −35 dBFS).
