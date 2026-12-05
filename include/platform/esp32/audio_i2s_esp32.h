@@ -147,4 +147,6 @@ void AudioI2s_set_mic_source(AudioI2s_Owned *ctx, MicSourceMode source);
 /* Opens/closes the capture path. The consumer drains the ring before opening. */
 void AudioI2s_set_capture(AudioI2s_Owned *ctx, CaptureGate gate);
 
+NODISCARD CaptureGate AudioI2s_capture_gate(const AudioI2s_Owned *ctx);
+
 #endif /* UHURA_PLATFORM_ESP32_AUDIO_I2S_H */

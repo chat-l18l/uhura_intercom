@@ -58,7 +58,14 @@ enum {
 
 /* Stage B3 reuses this whole B2 flow; it skips the boot tone and adds capture */
 static const bool k_stage_b3_capture =
-#if defined(CONFIG_UHURA_STAGE_B3_INPUT_CAPTURE)
+#if defined(CONFIG_UHURA_STAGE_B3_INPUT_CAPTURE) || defined(CONFIG_UHURA_STAGE_B4_FULL_INTERCOM)
+    true;
+#else
+    false;
+#endif
+
+static const bool k_stage_b4_intercom =
+#if defined(CONFIG_UHURA_STAGE_B4_FULL_INTERCOM)
     true;
 #else
     false;
@@ -811,6 +818,7 @@ static void handle_key(BringupTaskContext_Owned *ctx, SoundSources_Owned *src, C
     });
 
     B3Capture_Owned b3 = {0};
+    B4Network_Owned b4 = {0};
 
     const ConsoleUartError cerr = ConsoleUart_init(&ctx->rt->console);
     if (cerr != CONSOLE_UART_OK) {
@@ -824,9 +832,15 @@ static void handle_key(BringupTaskContext_Owned *ctx, SoundSources_Owned *src, C
             if (k_stage_b3_capture) {
                 BringupB3_init(ctx, &b3);
             }
+            if (k_stage_b4_intercom) {
+                BringupB4_init(ctx, &b4);
+            }
             print_menu();
             if (k_stage_b3_capture) {
                 BringupB3_print_menu();
+            }
+            if (k_stage_b4_intercom) {
+                BringupB4_print_menu();
             }
         }
     } else {
@@ -855,12 +869,23 @@ static void handle_key(BringupTaskContext_Owned *ctx, SoundSources_Owned *src, C
 
         ConsoleKey key = {0};
         if (ConsoleUart_poll_key(&ctx->rt->console, &key)) {
-            if (!(b3.is_initialized && BringupB3_handle_key(ctx, &b3, key))) {
+            /* Most specific stage first: B4 owns [F] (wipe) before B2's [f] (status) */
+            const bool b4_done = b4.is_initialized && BringupB4_handle_key(ctx, &b4, key);
+            const bool b3_done = !b4_done && b3.is_initialized && BringupB3_handle_key(ctx, &b3, key);
+            if (!b4_done && !b3_done) {
                 handle_key(ctx, &sources, key);
             }
-            if (b3.is_initialized && (key.ch == 'h' || key.ch == 'H' || key.ch == '?')) {
-                BringupB3_print_menu();
+            if (key.ch == 'h' || key.ch == 'H' || key.ch == '?') {
+                if (b3.is_initialized) {
+                    BringupB3_print_menu();
+                }
+                if (b4.is_initialized) {
+                    BringupB4_print_menu();
+                }
             }
+        }
+        if (b4.is_initialized) {
+            BringupB4_poll(ctx, &b4);
         }
 
         ++tick_counter;

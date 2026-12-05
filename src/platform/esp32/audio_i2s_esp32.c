@@ -290,3 +290,8 @@ void AudioI2s_set_capture(AudioI2s_Owned *ctx, CaptureGate gate) {
     assert(ctx != NULL);
     atomic_store_explicit(&ctx->capture_gate, (uint8_t)gate, memory_order_release);
 }
+
+NODISCARD CaptureGate AudioI2s_capture_gate(const AudioI2s_Owned *ctx) {
+    assert(ctx != NULL);
+    return (CaptureGate)atomic_load_explicit(&ctx->capture_gate, memory_order_acquire);
+}

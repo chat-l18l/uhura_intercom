@@ -18,6 +18,32 @@ enum {
 
 typedef struct { char ch; } ConsoleKey;
 
+enum {
+    CONSOLE_LINE_MAX_CHARS = 95U
+};
+
+typedef enum {
+    CONSOLE_ECHO_PLAIN  = 0,
+    CONSOLE_ECHO_MASKED = 1  /* Passwords / PIN: echo '*' */
+} ConsoleEchoMode;
+
+typedef enum {
+    CONSOLE_LINE_OK = 0,
+    CONSOLE_LINE_TIMEOUT,
+    CONSOLE_LINE_CANCELLED   /* ESC pressed */
+} ConsoleLineStatus;
+
+typedef struct {
+    ConsoleEchoMode echo;
+    DurationMs      timeout;   /* Whole line, bounded */
+} ConsoleLineParams;
+
+/* May hold a secret (passphrase/PIN): wipe with ConsoleLine_wipe() after use */
+typedef struct {
+    char    text[CONSOLE_LINE_MAX_CHARS + 1U];
+    uint8_t len;
+} ConsoleLine_Owned;
+
 typedef enum {
     CONSOLE_UART_OK = 0,
     CONSOLE_UART_ERR_DRIVER_INSTALL
@@ -32,5 +58,17 @@ NODISCARD ConsoleUartError ConsoleUart_init(ConsoleUart_Owned *ctx);
 
 /* Returns true and fills *out if a key was received; never blocks. */
 NODISCARD bool ConsoleUart_poll_key(ConsoleUart_Owned *ctx, ConsoleKey *out);
+
+/* Blocking (bounded) line input: printable ASCII, Backspace edits, Enter ends,
+ * ESC cancels. Used only for local configuration in the bring-up menu. */
+NODISCARD ConsoleLineStatus ConsoleUart_read_line(
+    ConsoleUart_Owned  *ctx,
+    ConsoleLineParams   params,
+    ConsoleLine_Owned  *out
+);
+
+void ConsoleLine_wipe(ConsoleLine_Owned *line);
+
+NODISCARD ByteSlice_Loaned ConsoleLine_loan(const ConsoleLine_Owned *line);
 
 #endif /* UHURA_PLATFORM_ESP32_CONSOLE_UART_H */

@@ -1,0 +1,80 @@
+#ifndef UHURA_PLATFORM_ESP32_NET_WIFI_H
+#define UHURA_PLATFORM_ESP32_NET_WIFI_H
+
+#include "core/node_config.h"
+
+#include <stdatomic.h>
+
+/* =========================================================================
+ * Wi-Fi Station (STA) for the UHURA box (docs/DESIGN_ESP32_BRINGUP.md B4a)
+ *
+ * - Credentials come only from NodeConfig (NVS namespace "uhura"); the IDF
+ *   driver's own credential storage is disabled (CONFIG_ESP_WIFI_NVS_ENABLED=n
+ *   + WIFI_STORAGE_RAM), so a factory reset leaves nothing behind (Inv. #7).
+ * - WIFI_PS_NONE: modem power save would delay unicast/multicast by a DTIM
+ *   interval (100..300 ms), unacceptable for real-time speech.
+ * - Reconnect with exponential back-off (1 s .. 30 s), driven by WifiStation_poll()
+ *   from the bring-up task; the IDF event task only updates atomics.
+ * - Driver/netif objects are created once at init and never destroyed.
+ * ========================================================================= */
+
+enum {
+    WIFI_BACKOFF_MIN_MS = 1000U,
+    WIFI_BACKOFF_MAX_MS = 30000U
+};
+
+typedef enum {
+    WIFI_STATE_OFF = 0,     /* Not started (no credentials) */
+    WIFI_STATE_CONNECTING,
+    WIFI_STATE_CONNECTED,   /* Associated AND got an IPv4 address */
+    WIFI_STATE_BACKOFF      /* Disconnected, waiting to retry */
+} WifiState;
+
+typedef enum {
+    WIFI_OK = 0,
+    WIFI_ERR_INIT,
+    WIFI_ERR_CONFIG,
+    WIFI_ERR_START,
+    WIFI_ERR_NO_CREDENTIALS
+} WifiError;
+
+typedef struct { uint32_t addr_be; } Ipv4AddrBe;  /* Network byte order as stored by lwIP */
+typedef struct { int8_t dbm; } WifiRssi;
+
+typedef struct {
+    WifiState  state;
+    Ipv4AddrBe ip;
+    WifiRssi   rssi;          /* 0 when not connected */
+    uint32_t   disconnects;
+    uint8_t    last_reason;   /* wifi_err_reason_t of the last disconnect */
+} WifiStatus;
+
+typedef struct {
+    void             *netif;           /* Opaque esp_netif_t* */
+    _Atomic uint8_t   state;           /* WifiState, written by the IDF event task */
+    _Atomic uint32_t  ip_be;
+    _Atomic uint32_t  disconnects;
+    _Atomic uint8_t   last_reason;
+    uint32_t          backoff_ms;      /* Bring-up task only */
+    int64_t           retry_at_us;     /* Bring-up task only, 0 = not scheduled */
+    bool              driver_started;
+    bool              is_initialized;
+} WifiStation_Owned;
+
+/* One-time: netif, default event loop, Wi-Fi driver (RAM storage, STA mode) */
+NODISCARD WifiError WifiStation_init(WifiStation_Owned *ctx);
+
+/* (Re)connects with the credentials in cfg (stops a running session first) */
+NODISCARD WifiError WifiStation_connect(WifiStation_Owned *ctx, const NodeConfig_Owned *cfg);
+
+/* Call every ~20 ms: schedules and performs reconnects with back-off */
+void WifiStation_poll(WifiStation_Owned *ctx);
+
+NODISCARD WifiStatus WifiStation_status(const WifiStation_Owned *ctx);
+
+/* Disconnect + stop the radio (before a factory reset or credential change) */
+void WifiStation_stop(WifiStation_Owned *ctx);
+
+NODISCARD const char *WifiStation_state_name(WifiState state);
+
+#endif /* UHURA_PLATFORM_ESP32_NET_WIFI_H */

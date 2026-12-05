@@ -7,3 +7,12 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=4096
 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
 CONFIG_LWIP_SO_REUSE=y
 CONFIG_LWIP_AUTOIP=y
+
+# Step B4 (AGENTS.md Invariant #3 & #7)
+# I2S ISR stays alive while flash/NVS writes disable the cache: an unavoidable
+# gap becomes silence instead of a repeated (buzzing) DMA buffer.
+CONFIG_I2S_ISR_IRAM_SAFE=y
+# Wi-Fi credentials live ONLY in our own "uhura" NVS namespace (full wipe on relocation)
+CONFIG_ESP_WIFI_NVS_ENABLED=n
+# Never write RAM (with keys) to flash on a crash
+CONFIG_ESP_COREDUMP_ENABLE_TO_NONE=y

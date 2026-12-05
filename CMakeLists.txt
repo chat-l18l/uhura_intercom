@@ -52,6 +52,7 @@ add_library(uhura_proto_core STATIC
     src/core/switchboard_engine.c
     src/core/wire_proto.c
     src/core/wire_crypto.c
+    src/core/node_config.c
 )
 target_include_directories(uhura_proto_core
     PUBLIC
@@ -261,4 +262,5 @@ if(UHURA_BUILD_TESTS)
     uhura_add_test(test_i2s_pcm_convert   tests/test_i2s_pcm_convert.c)
     uhura_add_test(test_pcm_meter         tests/test_pcm_meter.c)
     uhura_add_test(test_loopback_recorder tests/test_loopback_recorder.c)
+    uhura_add_test(test_node_config       tests/test_node_config.c)
 endif()

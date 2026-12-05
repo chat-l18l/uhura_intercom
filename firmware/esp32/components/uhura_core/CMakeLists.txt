@@ -11,6 +11,8 @@ idf_component_register(
         "${UHURA_ROOT}/src/core/switchboard_client.c"
         "${UHURA_ROOT}/src/core/wire_proto.c"
         "${UHURA_ROOT}/src/core/wire_crypto.c"
+    "${UHURA_ROOT}/src/core/node_config.c"
+        "${UHURA_ROOT}/src/core/node_config.c"
         "${UHURA_ROOT}/src/core/audio_dsp.c"
         "${UHURA_ROOT}/src/core/spsc_pcm_ring.c"
         "${UHURA_ROOT}/src/core/opus_codec.c"

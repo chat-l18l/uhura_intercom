@@ -44,4 +44,14 @@ menu "UHURA Multi-Board & Bring-Up Configuration"
             amplifier goes to a safe state without a reboot loop. Never enable
             in the B4 production intercom build.
 
+    config UHURA_FACTORY_RESET_PIN
+        string "Factory reset PIN (accident guard, NOT a security boundary)"
+        default "1234"
+        help
+            PIN that must be typed on the local UART menu ([F]) before the box
+            wipes its complete NVS partition (keys, kringen, Wi-Fi, listen
+            permissions) and creates a brand-new identity at the next boot.
+            Anyone with USB access can reflash the board anyway; the PIN only
+            prevents an accidental wipe (AGENTS.md Invariant #7).
+
 endmenu

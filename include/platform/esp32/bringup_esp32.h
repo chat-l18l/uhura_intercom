@@ -12,6 +12,8 @@
 #include "platform/esp32/board_profile.h"
 #include "platform/esp32/console_uart_esp32.h"
 #include "platform/esp32/i2c_bus_esp32.h"
+#include "platform/esp32/identity_nvs_esp32.h"
+#include "platform/esp32/net_wifi_esp32.h"
 #include "platform/esp32/power_sense_esp32.h"
 
 #include "freertos/FreeRTOS.h"
@@ -51,6 +53,8 @@ typedef struct {
     Tas5805mAmp_Owned   amp;         /* Step B2+: TAS5805M (Louder-ESP32) */
     AudioI2s_Owned      audio_i2s;   /* Step B2+: I2S0 duplex + audio task stack (SRAM) */
     ConsoleUart_Owned   console;     /* Step B2c+: non-blocking UART menu input */
+    IdentityNvs_Owned   identity;    /* Step B4+: key + local config (secrets, SRAM) */
+    WifiStation_Owned   wifi;        /* Step B4+ */
     StaticTask_t        core_task_tcb;
     StackType_t         core_task_stack[BRINGUP_CORE_TASK_STACK_BYTES / sizeof(StackType_t)];
 } EspInternalRuntime_Owned;
@@ -100,5 +104,25 @@ NODISCARD bool BringupB3_handle_key(BringupTaskContext_Owned *ctx, B3Capture_Own
 
 /* SW4 pressed: record while held (max 2.0 s), then play back */
 void BringupB3_on_sw4_pressed(BringupTaskContext_Owned *ctx, B3Capture_Owned *b3);
+
+/* ---- Step B4a (bringup_b4_network.c) ---- */
+
+typedef struct {
+    WifiState last_state;
+    uint32_t  last_disconnects;
+    bool      is_initialized;
+} B4Network_Owned;
+
+/* Prints identity/config, starts Wi-Fi if credentials are stored */
+void BringupB4_init(BringupTaskContext_Owned *ctx, B4Network_Owned *b4);
+
+/* Every loop iteration (~20 ms): Wi-Fi reconnect + state-change logging */
+void BringupB4_poll(BringupTaskContext_Owned *ctx, B4Network_Owned *b4);
+
+void BringupB4_print_menu(void);
+
+/* Handles [w] [n] [k] [a] [i] [F]; returns false for keys it does not own */
+NODISCARD bool BringupB4_handle_key(BringupTaskContext_Owned *ctx, B4Network_Owned *b4,
+                                    ConsoleKey key);
 
 #endif /* UHURA_PLATFORM_ESP32_BRINGUP_H */

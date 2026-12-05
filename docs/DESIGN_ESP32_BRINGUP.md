@@ -1,6 +1,6 @@
 # Ontwerp: Multi-Board ESP32 Architectuur & Stapsgewijze Hardware Bring-up (`Fase 2b`)
 
-> **Actuele Status (2026-12-05 — Stap B2 ✅ en Stap B3 ✅ volledig op hardware; volgende: Stap B4):**
+> **Actuele Status (2026-12-05 — Stap B2 ✅, B3 ✅; Stap B4a ✅ op hardware (identiteit, instellingen, fabrieksreset); Wi-Fi-verbinding nog door gebruiker te testen; volgende: Stap B4b):**
 > - **Voltooid (`Stap B1 ✅`):** Multi-board ESP-IDF v6.1 architectuur (`firmware/esp32/` + `src/platform/esp32/`), zero-VLA/zero-`malloc` Fixed-Point `Opus 1.5.2` + *Monocypher* integratie, `VDD_ADC` (`GPIO36`) USB-C voedingsbewaking en real-time `20 ms` benchmark zijn **op het fysieke Sonocotta Louder-ESP32 H9 board (`COM8`) geflasht en 100% geslaagd** (`RX: 3,48 ms / 17,3%`, `TX: 11,96 ms / 59,7%`, `203 KB` vrije DMA-SRAM, `3,38 MB` vrije PSRAM).
 > - **Stap B2a ✅ (2026-12-05):** I²S0 full-duplex klok (APLL, `auto_clear`) loopt vóór `PDN#`, `TAS5805M` gevonden op **`0x2D`**, `DIE_ID = 0x00`, reset-defaults bevestigd, `DEEP SLEEP`, nul faults, en **bewezen dat `GPIO33` (`PDN#`) de chip echt uitschakelt**. Zie [Stap B2a resultaten](#stap-b2a--resultaten-op-hardware-2026-12-05).
 > - **Stap B2b ✅ (2026-12-05):** datasheet-conforme start (§7.5.3.1: Hi-Z → 5 ms → FAULTZ-pin → volume → `FAULT_CLEAR` → Play), `POWER_STATE = PLAY`, `FS_MON` 48 kHz, BCLK-ratio 64, `DIG_VOL 0x60` (−24 dB USB-C-plafond), 0 faults, eerste `440 Hz`-toon als 50/50 blokken zonder onderbreking. Zie [Stap B2b resultaten](#stap-b2b--resultaten-op-hardware-2026-12-05).
@@ -448,6 +448,26 @@ Gescript getest met `flash_com.ps1 -SendKeys "c4c4-4+m4mfx4r4c"` op `COM8`:
 - Wi-Fi verbreken en opnieuw verbinden tijdens een gesprek.
 
 **Aandachtspunt bij verhuizen:** na een wipe heeft het kastje een nieuwe code. Oude posten (Windows/Linux) die de vorige code in hun allow-listen-lijst hadden, moeten die regel weghalen. Het nieuwe kastje kunnen ze niet meer ongevraagd afluisteren, want het heeft andere sleutels.
+
+#### Stap B4a — Resultaten op hardware (2026-12-05)
+| Check | Gemeten op Louder-ESP32 H9 (`COM8`) |
+|---|---|
+| Eerste boot | `[B4] Identiteit: OK (NIEUW aangemaakt)`, code `8196-DE0E-DC04-D5FB`, standaardnaam `Uhura-8196`, kring `thuis`, 0 luisterrechten, NVS 10 entries in 1 namespace |
+| Instellingen (`-SendKeys`) | `[n]` naam `TestKastje` en `[k]` kring `proefkring` opgeslagen (`Opslaan in NVS: OK`); `[a] +ABCD` geweigerd als ongeldige code |
+| **A4.0** persistentie | Na een hardware-reset: zelfde code, naam en kring |
+| Wi-Fi-driver | `wifi:config NVS flash: disabled` (gegevens alleen in `uhura`), `WiFi/LWIP prefer SPIRAM` |
+| Heap | Intern vrij **137 KB vóór** Wi-Fi-init en **64 KB erna** (grootste blok 62 KB); PSRAM ~3 MB vrij |
+| **A4.W** verkeerde pincode | `Onjuiste pincode. Niets gewist.` |
+| **A4.W** niet bevestigd | `Niet bevestigd. Niets gewist.` |
+| **A4.W** fabrieksreset | 5/5 stappen: Wi-Fi uit → versterker stil → RAM-geheimen gewist → partitie gewist → **elke byte `0xFF` geverifieerd** → herstart |
+| **A4.W** na herstart | **Nieuwe** code `BE34-5FE2-8C77-36C3`, naam `Uhura-BE34`, kring terug op `thuis`, NVS weer alleen de nieuwe seed en standaardinstellingen |
+
+**Aandachtspunt voor B4b:** na Wi-Fi-init is nog **64 KB** interne heap vrij, en `esp_wifi_start` en de sockets nemen daar nog van af. B4b meet de heap na verbinden en tijdens een gesprek. Wordt het krap, dan zijn de opties: de B1-arena (`loopback_peer_core`) en de B3-recorder alleen in hun eigen stap reserveren, en minder Wi-Fi RX-buffers.
+
+**Nog door gebruiker te controleren:**
+- `[w]` met het echte netwerk: verbinden, IP-adres en RSSI, opnieuw verbinden na een reset;
+- de fabrieksreset geeft geen hoorbaar geluid.
+
 
 ---
 

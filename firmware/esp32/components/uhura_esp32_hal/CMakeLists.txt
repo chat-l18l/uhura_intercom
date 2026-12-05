@@ -15,6 +15,8 @@ idf_component_register(
         "${UHURA_ROOT}/src/platform/esp32/audio_i2s_esp32.c"
         "${UHURA_ROOT}/src/platform/esp32/amp_tas5805m.c"
         "${UHURA_ROOT}/src/platform/esp32/console_uart_esp32.c"
+        "${UHURA_ROOT}/src/platform/esp32/identity_nvs_esp32.c"
+        "${UHURA_ROOT}/src/platform/esp32/net_wifi_esp32.c"
     INCLUDE_DIRS
         "${UHURA_ROOT}/include"
     REQUIRES
@@ -23,6 +25,13 @@ idf_component_register(
         esp_driver_i2c
         esp_driver_i2s
         esp_driver_uart
+        nvs_flash
+        esp_partition
+        bootloader_support
+        esp_wifi
+        esp_netif
+        esp_event
+        esp_timer
         esp_adc
 )
 

@@ -3,7 +3,8 @@ param(
     [switch]$MonitorOnly,
     [int]$MonitorSeconds = 0,
     # Scripted bring-up menu test: keys are sent one by one after -SendDelayMs,
-    # -SendGapMs apart. A space only waits one extra gap. Example: -SendKeys "c4f+-m"
+    # -SendGapMs apart. A space only waits one extra gap, '|' sends Enter (CR).
+    # Example: -SendKeys "c4f+-m"   or   -SendKeys "nOma Kamer|"
     [string]$SendKeys = "",
     [int]$SendDelayMs = 8000,
     [int]$SendGapMs = 2000
@@ -95,7 +96,10 @@ try {
     while ((Get-Date) -lt $Deadline) {
         if ($KeyIndex -lt $KeyQueue.Length -and (Get-Date) -ge $NextKeyAt) {
             $K = $KeyQueue[$KeyIndex]
-            if ($K -ne ' ') {
+            if ($K -eq '|') {
+                Write-Host ">>> toets [Enter]" -ForegroundColor Yellow
+                $Serial.Write("`r")
+            } elseif ($K -ne ' ') {
                 Write-Host ">>> toets [$K]" -ForegroundColor Yellow
                 $Serial.Write([string]$K)
             }

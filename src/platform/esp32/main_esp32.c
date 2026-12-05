@@ -36,7 +36,15 @@ enum {
 /* Single compile-time stage switch (Kconfig UHURA_BRINGUP_STAGE). Both stage
  * paths are always compiled so B1 never bit-rots while B2+ is active. */
 static const bool k_stage_b2_sound_chip =
-#if defined(CONFIG_UHURA_STAGE_B2_SOUND_CHIP) || defined(CONFIG_UHURA_STAGE_B3_INPUT_CAPTURE)
+#if defined(CONFIG_UHURA_STAGE_B2_SOUND_CHIP) || defined(CONFIG_UHURA_STAGE_B3_INPUT_CAPTURE) || \
+    defined(CONFIG_UHURA_STAGE_B4_FULL_INTERCOM)
+    true;
+#else
+    false;
+#endif
+
+static const bool k_stage_b4_intercom =
+#if defined(CONFIG_UHURA_STAGE_B4_FULL_INTERCOM)
     true;
 #else
     false;
@@ -413,6 +421,14 @@ void app_main(void) {
 
     const BoardHalError boot_err = BoardSafeBoot_init(&s_internal_rt.safe_boot, board);
     assert(boot_err == BOARD_HAL_OK);
+
+    /* Step B4: identity FIRST, before ADC (PowerSense), I2S and Wi-Fi exist, so a new
+     * key can use the SAR-ADC true-random source (bootloader_random_enable). */
+    if (k_stage_b4_intercom) {
+        const IdentityNvsError id_err = IdentityNvs_boot(&s_internal_rt.identity);
+        printf("[B4] Identiteit: %s%s\n", IdentityNvs_error_text(id_err),
+               s_internal_rt.identity.created_new_identity ? " (NIEUW aangemaakt)" : "");
+    }
 
     const BoardHalError pwr_err = PowerSense_init(&s_internal_rt.power_sense, board);
     if (pwr_err != BOARD_HAL_OK) {
