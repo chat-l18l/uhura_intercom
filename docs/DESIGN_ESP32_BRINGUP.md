@@ -471,6 +471,9 @@ Gescript getest met `flash_com.ps1 -SendKeys "c4c4-4+m4mfx4r4c"` op `COM8`:
 - **Uitleg bij reden 201:** is het ingestelde netwerk niet zichtbaar, dan legt de scan uit waarom (5 GHz, een verborgen SSID, of te ver weg).
 - **Gemeten:** het ingestelde `HT50` gaf reden 201 (`NO_AP_FOUND`). De scan zag maar **één** netwerk (`OETELX`, −87 dBm, kanaal 8). Dat wijst op een **ontbrekende externe antenne** (WROVER-**IE**, zie §1.1) en/of een netwerk dat alleen op 5 GHz zendt.
 - **Audio:** liep tijdens de scan ongestoord door (`TX = RX`, `err = 0`).
+- **A4.0 Wi-Fi bevestigd:** met `Cleanfield Wifi` (ingesteld door de gebruiker via de terminal): `VERBINDEN → VERBONDEN`, IP `192.168.2.19`, RSSI **−92 dBm**, intern heap 63 KB vrij na verbinden. Na een reset verbindt het kastje vanzelf opnieuw met de gegevens uit NVS.
+- **Zonder antenne is de verbinding marginaal:** in een volgende boot lukte verbinden niet, en de scan vond 0 netwerken. De gebruiker ziet met andere apparaten meerdere netwerken, onder meer `HT50` (2,4 GHz-compatibiliteitsmodus); de ESP32 ziet hooguit het sterkste. **Voor B4b (live spraak) eerst de externe 2,4 GHz-antenne aansluiten.** Op −92 dBm is pakketverlies te verwachten.
+- **Vondst:** de postnaam bleek onleesbaar (`@^\h^H1bH@w`). Dat zijn allemaal printbare ASCII-tekens, dus de validatie liet ze door. De oorzaak is niet vastgesteld; mogelijk zijn tekens uit de terminal (minicom) als invoer binnengekomen. Herstel met `[n]`. Start minicom met `-o`, zodat het geen modem-initstring stuurt.
 - **Werkwijze:** flashen en monitoren gaat ook vanuit WSL (`usbipd attach --wsl --busid 1-4` → `/dev/ttyUSB0` → `pixi run esp-flash-monitor`).
 
 **Nog door gebruiker te controleren:**

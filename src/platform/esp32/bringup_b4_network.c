@@ -262,8 +262,16 @@ static void menu_wifi_scan(BringupTaskContext_Owned *ctx) {
         return;
     }
     if (exact) {
-        printf("  Ingesteld netwerk \"%s\" is zichtbaar.%s\n", cfg->wifi_ssid.text,
-               " Lukt verbinden niet: controleer het wachtwoord (reden 202/204/15).");
+        const bool connected = WifiStation_status(&ctx->rt->wifi).state == WIFI_STATE_CONNECTED;
+        printf("  Ingesteld netwerk \"%s\" is zichtbaar%s\n", cfg->wifi_ssid.text,
+               connected ? " en VERBONDEN."
+                         : ". Lukt verbinden niet: controleer het wachtwoord (reden 202/204/15).");
+        return;
+    }
+    if (WifiStation_status(&ctx->rt->wifi).state == WIFI_STATE_CONNECTED) {
+        printf("  ! Verbonden met \"%s\", maar deze scan zag het netwerk niet: het signaal is\n"
+               "    marginaal (zwakke RSSI of geen antenne). Reken op pakketverlies.\n",
+               cfg->wifi_ssid.text);
         return;
     }
     printf("  ! Ingesteld netwerk \"%s\" is NIET zichtbaar op 2,4 GHz (verklaart reden 201).\n",
