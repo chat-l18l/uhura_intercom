@@ -530,6 +530,28 @@ Gescript getest met `flash_com.ps1 -SendKeys "c4c4-4+m4mfx4r4c"` op `COM8`:
 
   Gevoeligheid gaat daarbij vóór ruisonderdrukking.
 
+#### Stap B4c — Resultaten op hardware (2026-12-05)
+**Robuustheid (door Claude getest):**
+
+| Test | Resultaat |
+|---|---|
+| `[N]` 20× NVS-write tijdens audio | samen 34 ms, langste write 2,2 ms → **+3 stilteblokken (60 ms gat in de speaker)**, 1 speakerframe weg, 0 microfoon-overruns, 0 I/O-fouten. Zonder sector-erase; met erase (45–300 ms) wordt het erger. Bevestigt invariant #3: nooit schrijven tijdens audio. |
+| `[R]` Wi-Fi bewust verbroken (bij −90 dBm) | weer verbonden na **10,7 s**, multicast opnieuw aangemeld, beide posten terug zonder ingreep. Traag door mislukte pogingen op −90 dBm. |
+
+**Welzijnsoproep (A4.4), LaptopEdwin met luisterrecht, RSSI nu −61..−65 dBm (antenne goed), 0 verzendfouten:**
+- `*** MIC AAN ***` met de naam en code van de beller. Volume **100 %** tijdens de oproep, daarna terug naar 80 %.
+- Audio gaat exclusief naar `#2`. De gebruiker hoorde het **kloppen**.
+- **Venstersluiting:**
+  - na 18,05 s, doordat de beller opnieuw sprak (ontwerp: dan gaat de microfoon dicht zodat de bewoner hem hoort, zie `intercom_core.c`);
+  - na 28,40 s en 5,08 s, met **SW4**: afgebroken, en het antwoord ging **alleen naar `#2`**.
+  - **Een vanzelf aflopend venster van 30,0 s is nog niet op de hardware gemeten.** Het is wel bewezen in `tests/test_care_listen.c` (1500 ticks).
+- **Far-field-AGC in het venster:** steeds **×14–×16 (+23–24 dB)**, ook in stilte.
+  - De ruisvloer vóór de AGC is rms −58..−59 dBFS, met een piek rond **−42 dBFS**. Dat ligt boven de stiltedrempel van −51 dBFS, dus de stilte-begrenzing (+6 dB) grijpt op de ESP32 **nooit** in.
+  - Gevolg: **altijd maximale gevoeligheid** (wens van de gebruiker), ten koste van hoorbare ruis bij de luisteraar (rms ongeveer −35 dBFS).
+  - **Besluit:** zo laten, want gevoeligheid gaat voor. Een instelbare drempel per board is een optie voor later, als de ruis stoort.
+- **CPU in het venster:** gemiddeld 10–12 ms, **piek 25,5 ms** per 20 ms-frame (far-field encode met `OPUS_SIGNAL_AUTO`). De microfoonbuffer (16 frames) vangt dat op, met 0 overruns. Wordt ingehaald zolang het gemiddelde onder de 20 ms blijft.
+- **Bug gevonden en opgelost:** na het antwoord via SW4 gingen ook de volgende gewone SW4-drukken alleen naar de beller. Nu gaat het doel bij het loslaten terug naar ALLEN.
+
 **B4c — Care-Listen & robuustheid**
 - De allow-listen-lijst staat alleen lokaal (invariant #5).
 - Care-Listen van 30,0 s, met voortoon en noodvolume (begrensd door de voeding). Dat is **A4.4**.

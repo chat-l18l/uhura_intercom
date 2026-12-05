@@ -75,6 +75,7 @@ typedef struct {
     int16_t            window_mic_rms_max_db;
     uint16_t           window_agc_max_q8;     /* 256 = x1.0 (0 dB), 4096 = x16 (+24 dB) */
     int64_t            wifi_test_started_us;  /* [R] reconnect test, 0 = idle */
+    bool               care_answering;        /* SW4 answer to the Care caller in progress */
     bool               active;
 } B4Intercom_Owned;
 

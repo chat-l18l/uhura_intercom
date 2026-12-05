@@ -300,6 +300,7 @@ NODISCARD bool BringupB4_intercom_start(BringupTaskContext_Owned *ctx) {
     ic->last_duplex        = DUPLEX_STATE_LISTENING;
     ic->care_listener      = (StationId){ .id = 0U };
     ic->wifi_test_started_us = 0;
+    ic->care_answering       = false;
     reset_care_window(ic);
 
     const NodeConfig_Owned *cfg = &rt->identity.config;
@@ -405,7 +406,8 @@ void BringupB4_intercom_iteration(BringupTaskContext_Owned *ctx) {
             const StationId caller = core->authorized_listener;
             IntercomCore_abort_care_listen(core);
             IntercomCore_set_targets(core, TargetPeerMask_from_station(caller));
-            ic->all_call = false;
+            ic->all_call       = false;
+            ic->care_answering = true; /* Restore All-Call when SW4 is released */
             printf("[B4 CARE] SW4: luistervenster afgebroken, antwoord gaat ALLEEN naar #%u\n",
                    (unsigned)caller.id);
         } else if (btn == PTT_PRESSED && ic->all_call) {
@@ -415,6 +417,12 @@ void BringupB4_intercom_iteration(BringupTaskContext_Owned *ctx) {
         printf("[B4 PTT] %s -> doel: ", (btn == PTT_PRESSED) ? ">>> SPREKEN" : "luisteren");
         print_targets(ic->all_call, IntercomCore_selected_targets(core));
         printf("\n");
+        if (btn == PTT_RELEASED && ic->care_answering) {
+            /* The answer to the Care caller is done: the next press is All-Call again */
+            ic->care_answering = false;
+            ic->all_call       = true;
+            printf("[B4 CARE] antwoord klaar: doel terug naar ALLEN (All-Call)\n");
+        }
     }
 
     /* B4c: microphone level after the board pre-gain, before the core's AGC */
