@@ -506,6 +506,30 @@ Gescript getest met `flash_com.ps1 -SendKeys "c4c4-4+m4mfx4r4c"` op `COM8`:
 - SW4 → Windows.
 - Daarbij CPU per frame tijdens spraak meten (verwacht ≤ 12 ms, zie B1/B3).
 
+#### Gebruikerswens microfoongevoeligheid (2026-12-05)
+- **Wens:** de ESP32-microfoon moet **zo gevoelig mogelijk** zijn. Als er bij de bewoner (bijv. ma) echt iets mis is, moet de naaste alles kunnen horen, ook zacht of op afstand.
+- **Rondzingen in de test was correct gedrag:** de laptopspeaker stond naast de intercom. In een echte kamer staan de posten niet naast elkaar, en tijdens het 30 s-luistervenster staat de ESP32-speaker 100 % uit (DuplexGate), dus kan hij zelf niet rondzingen.
+- **De huidige versterkingsketen op de ESP32 (Louder H9 + ICS-43434):**
+
+  | Stap | Versterking | Effect |
+  |---|---|---|
+  | ICS-43434 | −26 dBFS bij 94 dB SPL | ruisvloer ~−75 dBFS (gemeten in B3) |
+  | Digitale pre-gain (`mic_pre_gain`) | **+24 dB** | 0 dBFS ≈ 96 dB SPL; spraak op 30 cm ≈ −26 dBFS |
+  | AGC normaal (PTT) | tot +9,5 dB | |
+  | AGC Care/far-field (luistervenster) | tot **+24 dB** bij geluid, maar **max +6 dB** als de framepiek onder `AGC_FAR_NOISE_FLOOR_PEAK = 90` (≈ −51 dBFS) blijft | |
+
+- **Aandachtspunt voor B4c:** na de +24 dB pre-gain ligt de ruisvloer van de ESP32 rond **−51 dBFS**. Dat is precies de drempel waarop de far-field-AGC "stille kamer" (+6 dB) en "geluid" (+24 dB) onderscheidt. Die drempels zijn afgesteld op pc-microfoons. Op de ESP32 kan de AGC daardoor gaan pompen, of juist zacht geroep als stilte behandelen.
+- **B4c meet daarom** in het luistervenster:
+  - de ruisvloer;
+  - zacht roepen op 3–6 m afstand;
+  - kloppen op een deur.
+
+  Daarna kiezen we, met de meetwaarden erbij:
+  - de drempel per board/platform instelbaar maken; of
+  - de pre-gain aanpassen.
+
+  Gevoeligheid gaat daarbij vóór ruisonderdrukking.
+
 **B4c — Care-Listen & robuustheid**
 - De allow-listen-lijst staat alleen lokaal (invariant #5).
 - Care-Listen van 30,0 s, met voortoon en noodvolume (begrensd door de voeding). Dat is **A4.4**.
