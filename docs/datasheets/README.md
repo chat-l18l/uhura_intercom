@@ -65,7 +65,18 @@ is vervangen (`sha256sum docs/datasheets/*.pdf`).
 | Bestand | Document | Bron | SHA-256 (prefix) |
 |---|---|---|---|
 | `tdk_ics-43434_datasheet.pdf` | TDK InvenSense **ICS-43434** I²S MEMS-microfoon, DS-000069 v1.2, 21 p. | Mirror: <https://cdn.sparkfun.com/assets/a/9/c/9/1/DS-000069-ICS-43434-v1.2.pdf> (TDK-link verwijst naar productpagina) | `6f87312bec5078ae` |
-| `microchip_mcp23017_datasheet.pdf` | Microchip **MCP23017/MCP23S17** 16-bit I/O-expander, DS20001952C, 42 p. | <https://ww1.microchip.com/downloads/en/devicedoc/20001952c.pdf> | `14159c6f5655e943` |
+| `microchip_mcp23017_datasheet.pdf` | Microchip **MCP23017/MCP23S17** 16-bit I/O-expander, **DS20001952D** (Rev. D, juni 2022). Vervangt Rev. C (2016). **Let op:** sinds Rev. D zijn **GPA7 en GPB7 "Output only"** bij de MCP23017 (tabel 2-1 en §3.5.1). | <https://ww1.microchip.com/downloads/aemDocuments/documents/APID/ProductDocuments/DataSheets/MCP23017-Data-Sheet-DS20001952.pdf> | `63cb5f2bec44434c` |
+
+## Stap B5: knoppenpaneel en LEDs
+
+| Bestand | Document | Bron | SHA-256 (prefix) |
+|---|---|---|---|
+| `worldsemi_ws2812b_datasheet.pdf` | Worldsemi **WS2812B** adresseerbare RGB-LED, 5 p. Voeding 3,5–5,3 V, DIN V<sub>IH</sub> = 0,7·V<sub>DD</sub>, bitvolgorde **GRB**, MSB eerst, T0H 0,4 µs / T1H 0,8 µs / T0L 0,85 µs / T1L 0,45 µs (±150 ns), reset > 50 µs. | Mirror: <https://cdn-shop.adafruit.com/datasheets/WS2812B.pdf> | `670517e400d01f76` |
+| `ti_sn74ahct1g125_datasheet.pdf` | TI **SN74AHCT1G125** enkele buffer, SCLS378P (rev. maart 2024), 10 p. TTL-ingang (V<sub>IH</sub> = 2 V bij V<sub>CC</sub> = 5 V): niveau-omzetter 3,3 V → 5 V voor de WS2812-datalijn (§8.1). | <https://www.ti.com/lit/ds/symlink/sn74ahct1g125.pdf> | `564b239f73ff629f` |
+
+Nieuwere WS2812B-varianten (zoals "V5") vragen een langere reset-pauze dan > 50 µs. De
+firmware gebruikt daarom 300 µs; dat voldoet aan beide. Gebruik je een andere variant (WS2812D-F8,
+PL9823, SK6812), voeg dan eerst die datasheet toe en controleer bitvolgorde en timing.
 
 **Ontbreekt nog:** de **INMP441**-datasheet (TDK). De oude TDK-URL werkt niet meer, en een
 betrouwbare kopie van de fabrikant is niet gevonden. De ICS-43434 is de opvolger met

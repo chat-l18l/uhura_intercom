@@ -1,6 +1,6 @@
 # Ontwerp: Multi-Board ESP32 Architectuur & Stapsgewijze Hardware Bring-up (`Fase 2b`)
 
-> **Actuele Status (2026-12-05 — B2 ✅, B3 ✅, B4a ✅; Stap B4b gebouwd (intercom-modus, discovery, spraakpad), tegenpost-test wacht op antenne + `uhura.exe`):**
+> **Actuele Status (2026-12-05 — B2 ✅, B3 ✅, B4 ✅ (identiteit, Wi-Fi, live intercom, welzijnsoproep A4.4); B5a ✅ (core knoppenpaneel + WS2812-LEDs), B5b volgt na het solderen):**
 > - **Voltooid (`Stap B1 ✅`):** Multi-board ESP-IDF v6.1 architectuur (`firmware/esp32/` + `src/platform/esp32/`), zero-VLA/zero-`malloc` Fixed-Point `Opus 1.5.2` + *Monocypher* integratie, `VDD_ADC` (`GPIO36`) USB-C voedingsbewaking en real-time `20 ms` benchmark zijn **op het fysieke Sonocotta Louder-ESP32 H9 board (`COM8`) geflasht en 100% geslaagd** (`RX: 3,48 ms / 17,3%`, `TX: 11,96 ms / 59,7%`, `203 KB` vrije DMA-SRAM, `3,38 MB` vrije PSRAM).
 > - **Stap B2a ✅ (2026-12-05):** I²S0 full-duplex klok (APLL, `auto_clear`) loopt vóór `PDN#`, `TAS5805M` gevonden op **`0x2D`**, `DIE_ID = 0x00`, reset-defaults bevestigd, `DEEP SLEEP`, nul faults, en **bewezen dat `GPIO33` (`PDN#`) de chip echt uitschakelt**. Zie [Stap B2a resultaten](#stap-b2a--resultaten-op-hardware-2026-12-05).
 > - **Stap B2b ✅ (2026-12-05):** datasheet-conforme start (§7.5.3.1: Hi-Z → 5 ms → FAULTZ-pin → volume → `FAULT_CLEAR` → Play), `POWER_STATE = PLAY`, `FS_MON` 48 kHz, BCLK-ratio 64, `DIG_VOL 0x60` (−24 dB USB-C-plafond), 0 faults, eerste `440 Hz`-toon als 50/50 blokken zonder onderbreking. Zie [Stap B2b resultaten](#stap-b2b--resultaten-op-hardware-2026-12-05).
@@ -603,6 +603,76 @@ Gescript getest met `flash_com.ps1 -SendKeys "c4c4-4+m4mfx4r4c"` op `COM8`:
 **Nog door gebruiker te controleren:**
 - `[w]` met het echte netwerk: verbinden, IP-adres en RSSI, opnieuw verbinden na een reset;
 - de fabrieksreset geeft geen hoorbaar geluid.
+
+### Stap B5 — Knoppenpaneel (`MCP23017`) & adresseerbare LEDs (`WS2812B`)
+
+#### Stap B5 — Ontwerp (goedgekeurd 2026-12-05)
+**Besluit:** knoppen via de `MCP23017` (alleen invoer), statuslampjes als een **`WS2812B`-keten** op één ESP-pin, en de rode **MIC AAN** als **losse, domme LED**.
+
+Waarom WS2812:
+- Er blijven tot **14 knoppen** over.
+- Kleur en helderheid worden instellingen in plaats van soldeerkeuzes:
+  - een **nachtstand** naast het bed;
+  - een palet voor **kleurenblinden**;
+  - **grote** 8 mm LEDs of arcadeknoppen met een LED-ring.
+
+Waarom rood apart: het privacylampje mag nooit liegen. Een WS2812-keten is serieel: één kapotte LED of verbinding verstoort alles erachter, en de kleur is alleen software. De rode LED schakelt op hetzelfde punt in de code waar de microfoon opengaat (`TRANSMITTING` of `AUTO_REPLY_TX`, zie `DESIGN_CARE_LISTEN.md` §4.5).
+
+**Datasheet-feiten** (in `docs/datasheets/`):
+- `MCP23017` **Rev. D (DS20001952D, juni 2022)**: **GPA7 en GPB7 zijn "Output only"** (tabel 2-1, §3.5.1). Rev. C (2016) noemde ze nog I/O. Er komt dus nooit een knop op.
+  - `IODIR` 1 = ingang (POR 0xFF). Interne pull-up: 40–115 µA bij V<sub>DD</sub> = 5 V en pin aan GND (D070); bij 3,3 V iets zwakker. Dat is ruim genoeg voor een knop op een korte draad.
+  - Per pin max. 25 mA, VSS max. 150 mA.
+  - **A0–A2 en RESET "must be externally biased"**: A0–A2 aan GND (adres `0x20`), RESET met 10 kΩ naar 3V3.
+- `WS2812B`:
+  - voeding 3,5–5,3 V, DIN V<sub>IH</sub> = 0,7·V<sub>DD</sub>;
+  - **GRB**, MSB eerst, reset > 50 µs (wij gebruiken 300 µs, ook goed voor nieuwere varianten);
+  - **geen stroom per LED in de datasheet** → wordt een boardparameter die we in B5b meten.
+- `74AHCT1G125`: TTL-ingang (V<sub>IH</sub> 2 V bij 5 V), dus een 3,3 V → 5 V-omzetter voor DIN.
+
+**Elektrisch (Louder-bring-up):**
+| Wat | Aansluiting |
+|---|---|
+| Knoppen | tussen `GPx` en GND, interne pull-up (actief laag) |
+| Rode MIC AAN | anode via 470 Ω naar 3V3, kathode aan **GPA7** (actief laag) |
+| Ongebruikte pinnen | **ingang met pull-up**, zodat een later gesoldeerde knop niets kortsluit. Uitgang zijn alleen de MIC-LED, GPA7 en GPB7 (hoog = uit). |
+| I²C | `0x20` op `SDA=21` / `SCL=27`, 4,7 kΩ pull-ups (H9 heeft geen pull-ups) |
+| WS2812-data | **GPIO12** (header H2), via 74AHCT1G125 naar 5 V-niveau, 330 Ω in serie. GPIO12 is een strapping-pin, maar de interne pull-down houdt hem laag bij het opstarten (3,3 V flash, correct). |
+| WS2812-voeding | **5 V uit USB** (niet de 3V3 van H2), 470–1000 µF |
+
+**Software, core/ (puur, host-getest):**
+- `panel_map.h`:
+  - `ExpanderPin` (0–7 = GPA, 8–15 = GPB), `ExpanderPortBits`, `PanelPinMap` (knoppen met rol `PERSON`/`ALL_CALL` en kanaal, plus `mic_led_pin`);
+  - `PanelPinMap_validate()` (niet op GPA7/GPB7, geen dubbele pinnen, max. 14);
+  - registerbeelden (`IODIR`, `GPPU`, `OLAT`) en actief-laag decoderen.
+- `panel_input.h`: `PanelInput_Owned` ontdendert **per knop** (2 gelijke metingen van 20 ms, dus 20–40 ms) en geeft `pressed`/`released`/`held`.
+  - **Fail-safe:** `PanelInput_feed_lost()` laat alles los als de expander niet leesbaar is, zodat een spreekknop nooit "blijft hangen" met de microfoon open.
+- `panel_leds.h`:
+  - `PanelLedLayout` (positie in de keten → persoon/netwerk/ongebruikt) en `PanelPalette` (standaard: online groen, praat geel, netwerk blauw, lampentest wit);
+  - `PanelLeds_render()` = toestand → kleur → helderheid → **stroomplafond**;
+  - `LedFrame_encode_grb()`.
+  - **Eén LED per persoon:** uit = niet bereikbaar, groen = bereikbaar, geel = praat nu (geel wint).
+  - Het hele frame (max. **21 LEDs**) past in de 512 RMT-symbolen. Een flash-write kan het verzenden dus niet halverwege onderbreken (invariant #3).
+  - **Stroomplafond:** één schaalfactor voor het hele frame, dus de tint blijft gelijk. Bewezen: na één stap is de schatting ≤ het budget (zie `panel_leds.c`).
+
+**Gepland B5b (platform):**
+- `Mcp23017_Owned` op `I2cBus_Owned`: eerst `OLAT` = alles uit, dan `IODIR`/`GPPU`.
+- Knoppen lezen elke frame (2 bytes, ongeveer 0,5 ms op 100 kHz). `OLAT` alleen schrijven bij een wijziging.
+- Elke seconde `IODIR` teruglezen; wijkt het af (reset of spanningsdip), dan opnieuw initialiseren.
+- `LedStrip_Owned` op RMT. Menu `[e]`: scan, lampentest, LEDs één voor één doorlopen, live knoppen, en de stroom meten.
+
+**Gepland B5c (integratie):**
+- knop *n* ingedrukt houden = alleen tegen persoon *n*; loslaten = terug naar ALLEN;
+- elke knop breekt een luistervenster af en antwoordt de beller;
+- groen volgt de baken, geel de binnenkomende spraak, rood de microfoon;
+- lampentest van 300 ms bij het opstarten.
+
+#### Stap B5a — Resultaat (2026-12-05)
+- Drie nieuwe core-modules met tests `test_panel_map`, `test_panel_input` en `test_panel_leds`.
+  - Linux **22/22**, ook in Debug met asserts aan.
+  - Windows-crossbuild **22/22** `.exe`.
+  - ESP32-firmware bouwt met `-Wsign-conversion`, zonder waarschuwingen.
+- **Vondst door de property-test:** deling door nul in het stroomplafond, bij een donkere keten met een budget onder de ruststroom. Opgelost: dan is er niets te schalen.
+- De dubbele bronregels in `firmware/esp32/components/uhura_core/CMakeLists.txt` zijn opgeruimd.
 
 
 ---
