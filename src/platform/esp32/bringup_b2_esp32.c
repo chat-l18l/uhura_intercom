@@ -851,36 +851,49 @@ static void handle_key(BringupTaskContext_Owned *ctx, SoundSources_Owned *src, C
     uint32_t tick_counter   = 0U;
 
     /* Supervision main loop: device lifetime, paced at 20 ms */
+    /* Stage B4: start the live intercom right away when Wi-Fi is configured */
+    if (b4.is_initialized && ctx->rt->identity.config.has_wifi) {
+        (void)BringupB4_intercom_start(ctx);
+    }
+
     for (;;) {
+        /* B4b: while the intercom runs it owns SW4 (PTT), every key and the audio paths */
+        const bool intercom = k_stage_b4_intercom && BringupB4_intercom_is_active(ctx);
+
         const PttButtonState cur_btn = BoardSafeBoot_read_onboard_ptt(&ctx->rt->safe_boot, ctx->board);
-        if (cur_btn != prev_btn) {
+        if (!intercom && cur_btn != prev_btn) {
             printf("[%" PRId64 " ms] KNOP SW4: %s\n", esp_timer_get_time() / 1000LL,
                    (cur_btn == PTT_PRESSED) ? ">>> INGEDRUKT <<<" : "LOSGELATEN");
-            prev_btn = cur_btn;
             if (cur_btn == PTT_PRESSED) {
                 if (b3.is_initialized) {
                     BringupB3_on_sw4_pressed(ctx, &b3); /* B3: push-to-record */
-                    prev_btn = BoardSafeBoot_read_onboard_ptt(&ctx->rt->safe_boot, ctx->board);
                 } else {
                     menu_play(ctx, &sources, SOUND_CHIME_INCOMING);
                 }
             }
         }
+        prev_btn = BoardSafeBoot_read_onboard_ptt(&ctx->rt->safe_boot, ctx->board);
 
         ConsoleKey key = {0};
         if (ConsoleUart_poll_key(&ctx->rt->console, &key)) {
-            /* Most specific stage first: B4 owns [F] (wipe) before B2's [f] (status) */
-            const bool b4_done = b4.is_initialized && BringupB4_handle_key(ctx, &b4, key);
-            const bool b3_done = !b4_done && b3.is_initialized && BringupB3_handle_key(ctx, &b3, key);
-            if (!b4_done && !b3_done) {
-                handle_key(ctx, &sources, key);
-            }
-            if (key.ch == 'h' || key.ch == 'H' || key.ch == '?') {
-                if (b3.is_initialized) {
-                    BringupB3_print_menu();
+            if (intercom) {
+                BringupB4_intercom_handle_key(ctx, &b4, key);
+            } else if (b4.is_initialized && (key.ch == 'T')) {
+                (void)BringupB4_intercom_start(ctx);
+            } else {
+                /* Most specific stage first: B4 owns [F] (wipe) before B2's [f] (status) */
+                const bool b4_done = b4.is_initialized && BringupB4_handle_key(ctx, &b4, key);
+                const bool b3_done = !b4_done && b3.is_initialized && BringupB3_handle_key(ctx, &b3, key);
+                if (!b4_done && !b3_done) {
+                    handle_key(ctx, &sources, key);
                 }
-                if (b4.is_initialized) {
-                    BringupB4_print_menu();
+                if (key.ch == 'h' || key.ch == 'H' || key.ch == '?') {
+                    if (b3.is_initialized) {
+                        BringupB3_print_menu();
+                    }
+                    if (b4.is_initialized) {
+                        BringupB4_print_menu();
+                    }
                 }
             }
         }
@@ -892,7 +905,14 @@ static void handle_key(BringupTaskContext_Owned *ctx, SoundSources_Owned *src, C
         if (tick_counter >= BRINGUP_STATUS_TICKS) {
             tick_counter = 0U;
             live_tick(ctx);
+            if (intercom) {
+                BringupB4_intercom_status(ctx);
+            }
         }
-        vTaskDelay(pdMS_TO_TICKS(BRINGUP_POLL_PERIOD_MS));
+        if (intercom) {
+            BringupB4_intercom_iteration(ctx); /* Paced by the 20 ms I2S mic block */
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(BRINGUP_POLL_PERIOD_MS));
+        }
     }
 }

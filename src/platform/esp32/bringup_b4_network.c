@@ -349,6 +349,7 @@ void BringupB4_print_menu(void) {
     printf("=== STAP B4a (identiteit & netwerk) ========================================\n");
     printf("  [w] Wi-Fi   [S] Wi-Fi scan   [n] naam   [k] kring   [a] luisterrecht   [i] info\n");
     printf("  [F] FABRIEKSRESET (pincode) - alles wissen bij verhuizen\n");
+    printf("  [T] live intercom starten (B4b)\n");
     printf("============================================================================\n");
 }
 

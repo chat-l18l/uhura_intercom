@@ -38,6 +38,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         const ip_event_got_ip_t *e = (const ip_event_got_ip_t *)data;
+        atomic_store(&ctx->netmask_be, (e != NULL) ? e->ip_info.netmask.addr : 0U);
         atomic_store(&ctx->ip_be, (e != NULL) ? e->ip_info.ip.addr : 0U);
         atomic_store(&ctx->state, (uint8_t)WIFI_STATE_CONNECTED);
     }
@@ -150,6 +151,7 @@ NODISCARD WifiStatus WifiStation_status(const WifiStation_Owned *ctx) {
     WifiStatus s = {
         .state       = (WifiState)atomic_load(&ctx->state),
         .ip          = { .addr_be = atomic_load(&ctx->ip_be) },
+        .netmask     = { .addr_be = atomic_load(&ctx->netmask_be) },
         .rssi        = { .dbm = 0 },
         .disconnects = atomic_load(&ctx->disconnects),
         .last_reason = atomic_load(&ctx->last_reason)

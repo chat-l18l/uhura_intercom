@@ -452,7 +452,9 @@ void app_main(void) {
         5,
         s_internal_rt.core_task_stack,
         &s_internal_rt.core_task_tcb,
-        0
+        /* B4: Wi-Fi + lwIP live on Core 0, so the intercom runs on Core 1 next to
+         * the (light) I2S audio task. B1..B3 keep the original Core 0. */
+        k_stage_b4_intercom ? 1 : 0
     );
     assert(h != NULL);
 }

@@ -1,0 +1,472 @@
+#include "platform/esp32/bringup_esp32.h"
+
+#include "esp_heap_caps.h"
+#include "esp_random.h"
+#include "esp_timer.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+
+/* =========================================================================
+ * Step B4b — Live Encrypted Intercom on the Louder-ESP32
+ * (docs/DESIGN_ESP32_BRINGUP.md "Stap B4 — Uitgewerkt ontwerp", B4b)
+ *
+ * One iteration = one 20 ms microphone block from the I2S capture ring, so
+ * the protocol tick runs on the SAME clock as the speaker (no drift between
+ * a timer and the codec). Per iteration, all bounded:
+ *   1. link: (re)join multicast after (re)connect
+ *   2. discovery RX (<= 8): DiscoveryEngine -> peer endpoint + unicast echo
+ *   3. audio RX (<= 32): IntercomCore_on_rx_datagram (endpoint -> slot hint)
+ *   4. SW4 = push-to-talk (All-Call by default, [1]..[9] select targets)
+ *   5. IntercomCore_tick_frame(mic) -> speaker frame -> playback ring
+ *   6. TX outbox -> unicast to every recipient's endpoint (Invariant #4)
+ *   7. every 5 s: LAN_BEACON per kring to broadcast + multicast
+ * Speaker loudness: IntercomCore scales PCM digitally (user volume and Care
+ * emergency override, same as Linux/Windows); the TAS5805M stays fixed at the
+ * supply ceiling, so USB-C power can never exceed -24 dB.
+ * ========================================================================= */
+
+enum {
+    IC_AUDIO_PORT          = 4711U,
+    IC_DEFAULT_VOLUME_PCT  = 80U,
+    IC_VOLUME_STEP_PCT     = 10U,
+    IC_DISCOVERY_RX_MAX    = 8U,
+    IC_AUDIO_RX_MAX        = 32U,
+    IC_CAPTURE_POLL_MS     = 5U,
+    IC_CAPTURE_MAX_POLLS   = 20U,   /* 100 ms without a mic block = stall */
+    IC_PREFILL_FRAMES      = 2U,    /* 40 ms speaker cushion, same as Linux */
+    IC_PLAYBACK_MAX_QUEUED = 6U     /* Producer-side cap: never > 120 ms latency */
+};
+
+static_assert((uint32_t)IC_PLAYBACK_MAX_QUEUED < (uint32_t)UHURA_SPSC_RING_CAPACITY,
+              "Playback cap must fit the ring");
+
+/* ---- helpers ------------------------------------------------------------ */
+
+NODISCARD static MonotonicTimeUs now_us(void) {
+    const int64_t t = esp_timer_get_time();
+    return (MonotonicTimeUs){ .us = (t > 0) ? (uint64_t)t : 0ULL };
+}
+
+NODISCARD static RandomNonce24 fresh_nonce(void) {
+    RandomNonce24 n;
+    esp_fill_random(n.bytes, sizeof(n.bytes)); /* RF is on: true random */
+    return n;
+}
+
+NODISCARD static DiscoveryLocalInfo local_info(BringupTaskContext_Owned *ctx) {
+    const IdentityNvs_Owned *id = &ctx->rt->identity;
+    return (DiscoveryLocalInfo){
+        .keyring          = &ctx->rt->intercom.keyring,
+        .local_node_id    = id->keypair.node_id,
+        .local_pubkey     = id->keypair.public_key,
+        .local_boot_salt  = ctx->rt->intercom.boot_salt,
+        .local_audio_port = { .port = (uint16_t)IC_AUDIO_PORT },
+        .station_name     = id->config.name.text
+    };
+}
+
+NODISCARD static bool capture_next(BringupTaskContext_Owned *ctx, PcmFrame_Owned *out) {
+    for (uint32_t poll = 0U; poll < IC_CAPTURE_MAX_POLLS; ++poll) {
+        if (SpscPcmRing_pop_move(&ctx->sram_audio->capture_ring, out) == RING_OK) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(IC_CAPTURE_POLL_MS));
+    }
+    return false;
+}
+
+static void drain_capture(BringupTaskContext_Owned *ctx) {
+    PcmFrame_Owned junk = {0};
+    for (uint32_t i = 0U; i < (uint32_t)UHURA_SPSC_RING_CAPACITY + 2U; ++i) {
+        if (SpscPcmRing_pop_move(&ctx->sram_audio->capture_ring, &junk) != RING_OK) {
+            break;
+        }
+    }
+}
+
+static void push_speaker(BringupTaskContext_Owned *ctx, PcmFrame_Owned *frame) {
+    SpscPcmRing_Owned *ring = &ctx->sram_audio->playback_ring;
+    if (SpscPcmRing_available_slots(ring).count >= IC_PLAYBACK_MAX_QUEUED ||
+        SpscPcmRing_push_move(ring, frame) != RING_OK) {
+        ++ctx->rt->intercom.playback_full; /* Bounded latency: drop rather than queue */
+    }
+}
+
+static void print_endpoint(SbUdpEndpoint ep) {
+    printf("%u.%u.%u.%u:%u",
+           (unsigned)((ep.ip.addr_be >> 24U) & 0xFFU), (unsigned)((ep.ip.addr_be >> 16U) & 0xFFU),
+           (unsigned)((ep.ip.addr_be >> 8U) & 0xFFU), (unsigned)(ep.ip.addr_be & 0xFFU),
+           (unsigned)ep.port.port);
+}
+
+static void print_targets(bool all_call, TargetPeerMask m) {
+    if (all_call) {
+        printf("ALLEN (All-Call)");
+        return;
+    }
+    if (m.bits == 0U) {
+        printf("niemand");
+        return;
+    }
+    for (uint8_t id = 1U; id <= (uint8_t)UHURA_MAX_PEERS; ++id) {
+        if (TargetPeerMask_contains(m, (StationId){ .id = id })) {
+            printf("#%u ", (unsigned)id);
+        }
+    }
+}
+
+/* ---- per-iteration steps ----------------------------------------------- */
+
+static void handle_discovery(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core, MonotonicTimeUs now) {
+    B4Intercom_Owned *ic = &ctx->rt->intercom;
+    for (uint32_t i = 0U; i < IC_DISCOVERY_RX_MAX; ++i) {
+        NetRxBuffer_Owned buf;
+        SbUdpEndpoint src = {0};
+        if (NetUdp_recv_discovery(&ic->net, &buf, &src) != NET_UDP_OK) {
+            break;
+        }
+        DiscoveryRxResult res;
+        const DiscoveryRxStatus st = DiscoveryEngine_on_datagram(core, local_info(ctx), (DiscoveryRxParams){
+            .datagram    = { .data = buf.bytes, .len = buf.len },
+            .sender      = src,
+            .reply_nonce = fresh_nonce(),
+            .now         = now
+        }, &res);
+        if (st != DISCOVERY_RX_PEER_UPDATED) {
+            continue;
+        }
+        NetUdp_set_peer(&ic->net, res.slot, res.audio_endpoint);
+        if (res.send_reply) {
+            NetUdp_send_discovery_to(&ic->net, src, LanBeaconPacket_loan(&res.reply));
+        }
+        const uint16_t bit = (uint16_t)(1U << (res.slot.id - 1U));
+        if ((ic->known_peers & bit) == 0U) {
+            ic->known_peers = (uint16_t)(ic->known_peers | bit);
+            printf("[B4 POST] #%u \"%s\" code %s via ", (unsigned)res.slot.id, res.station_name,
+                   CryptoIdentity_format_node_code(res.peer_node_id).chars);
+            print_endpoint(res.audio_endpoint);
+            printf(" -> GEVONDEN\n");
+        }
+    }
+}
+
+static void handle_audio_rx(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core, MonotonicTimeUs now) {
+    B4Intercom_Owned *ic = &ctx->rt->intercom;
+    for (uint32_t i = 0U; i < IC_AUDIO_RX_MAX; ++i) {
+        NetRxBuffer_Owned buf;
+        SbUdpEndpoint src = {0};
+        if (NetUdp_recv_audio(&ic->net, &buf, &src) != NET_UDP_OK) {
+            break;
+        }
+        IntercomCore_on_rx_datagram(core, (IntercomRxDatagramParams){
+            .raw_datagram  = { .data = buf.bytes, .len = buf.len },
+            .now           = now,
+            .hinted_sender = NetUdp_station_for(&ic->net, src)
+        });
+    }
+}
+
+static void drain_tx(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core) {
+    TxEnvelope_Owned env = {0};
+    for (uint32_t g = 0U; g < (uint32_t)UHURA_TX_OUTBOX_CAPACITY; ++g) {
+        if (IntercomCore_pop_tx_move(core, &env) != CORE_OK) {
+            break;
+        }
+        NetUdp_send_audio(&ctx->rt->intercom.net, env.recipients, WireDatagram_loan(&env.datagram));
+    }
+}
+
+static void send_beacons(BringupTaskContext_Owned *ctx) {
+    B4Intercom_Owned *ic = &ctx->rt->intercom;
+    for (uint8_t k = 0U; k < ic->keyring.count; ++k) {
+        LanBeaconPacket_Owned pkt;
+        if (DiscoveryEngine_build_beacon(local_info(ctx), (DiscoveryBeaconParams){
+                .kring_index = k, .nonce = fresh_nonce() }, &pkt) == BEACON_OK) {
+            NetUdp_send_beacon(&ic->net, LanBeaconPacket_loan(&pkt));
+        }
+    }
+}
+
+/* ---- public ------------------------------------------------------------- */
+
+void BringupB4_intercom_print_menu(void) {
+    printf("=== STAP B4b INTERCOM ACTIEF ===============================================\n");
+    printf("  SW4 ingedrukt houden = spreken naar het doel (standaard ALLEN)\n");
+    printf("  [0] iedereen   [1]-[9] post aan/uit als doel   [p] posten   [+]/[-] volume\n");
+    printf("  [i] info   [F] fabrieksreset   [t] intercom stoppen (terug naar testmenu)\n");
+    printf("============================================================================\n");
+}
+
+NODISCARD bool BringupB4_intercom_is_active(const BringupTaskContext_Owned *ctx) {
+    assert(ctx != NULL);
+    return ctx->rt->intercom.active;
+}
+
+NODISCARD bool BringupB4_intercom_start(BringupTaskContext_Owned *ctx) {
+    assert(ctx != NULL);
+    EspInternalRuntime_Owned *rt = ctx->rt;
+    B4Intercom_Owned *ic = &rt->intercom;
+    IntercomCore_Owned *core = &ctx->psram_app->primary_core;
+
+    if (ic->active) {
+        return true;
+    }
+    if (!rt->identity.is_initialized || !rt->amp.is_playing) {
+        printf("  ! Intercom kan niet starten: identiteit of versterker niet gereed.\n");
+        return false;
+    }
+
+    const CoreError ierr = IntercomCore_init(core, (IntercomConfigParams){
+        .local_station   = { .id = 1U },
+        .opus_bitrate    = { .bps = UHURA_DEFAULT_BITRATE_BPS },
+        .fec_mode        = FEC_ENABLED,
+        .encoder_profile = ENCODER_PROFILE_MCU_SPEECH_FAST,
+        .jitter_prefetch = { .count = UHURA_DEFAULT_PREFETCH_SLOTS },
+        .hangover_frames = { .count = UHURA_DEFAULT_HANGOVER_FRAMES },
+        .chime_mode      = CHIME_ENABLED
+    });
+    ic->boot_salt = (BootSessionSalt){ .val = esp_random() | 1U }; /* Zero-wall-clock (Inv. #2) */
+    NodeKeypair_Owned kp_copy = rt->identity.keypair;              /* enable_crypto moves + wipes */
+    const CoreError cerr = (ierr == CORE_OK) ? IntercomCore_enable_crypto(core, &kp_copy, ic->boot_salt) : ierr;
+    NodeKeypair_wipe(&kp_copy);
+    if (cerr != CORE_OK) {
+        printf("  ! IntercomCore init/crypto fout %d\n", (int)cerr);
+        IntercomCore_wipe(core);
+        return false;
+    }
+    IntercomCore_set_user_volume(core, (VolumePercent){ .pct = (uint8_t)IC_DEFAULT_VOLUME_PCT });
+    /* IntercomCore masks targets with the peers it knows; All-Call is therefore a
+     * mode of this adapter, re-applied at every PTT press (like Windows' [0]). */
+    ic->all_call = true;
+
+    const NodeConfig_Owned *cfg = &rt->identity.config;
+    KringKeyring_init(&ic->keyring);
+    for (uint8_t k = 0U; k < cfg->kring_count; ++k) {
+        (void)KringKeyring_add_kring(&ic->keyring, (ByteSlice_Loaned){
+            .data = (const uint8_t *)cfg->kringen[k].text, .len = strlen(cfg->kringen[k].text) });
+    }
+    /* Local privacy authority (Invariant #5): only this box's own NVS list */
+    for (uint8_t a = 0U; a < cfg->allow_count; ++a) {
+        (void)IntercomCore_set_node_listen_permission(core, (NodeListenPermissionParams){
+            .peer_node_id = cfg->allow_listen[a], .permission = LISTEN_PERM_ALLOWED });
+    }
+
+    if (!ic->net.is_open && NetUdp_open(&ic->net, (UdpPort){ .port = (uint16_t)IC_AUDIO_PORT }) != NET_UDP_OK) {
+        printf("  ! UDP-sockets 4711/4710 openen mislukt\n");
+        IntercomCore_wipe(core);
+        KringKeyring_wipe(&ic->keyring);
+        return false;
+    }
+
+    /* Amp fixed at the supply ceiling; loudness is digital in IntercomCore */
+    PowerSenseReading pwr = {0};
+    (void)PowerSense_read(&rt->power_sense, &pwr);
+    (void)Tas5805mAmp_set_volume(&rt->amp, (Tas5805mVolumeRequest){
+        .requested = pwr.recommended_max_volume, .ceiling = pwr.recommended_max_volume });
+    if (rt->amp.mute == AMP_MUTED) {
+        (void)Tas5805mAmp_set_mute(&rt->amp, AMP_UNMUTED);
+    }
+
+    for (uint32_t i = 0U; i < IC_PREFILL_FRAMES; ++i) {
+        PcmFrame_Owned silence;
+        PcmFrame_init_silence(&silence);
+        push_speaker(ctx, &silence);
+    }
+    drain_capture(ctx);
+    AudioI2s_set_capture(&rt->audio_i2s, CAPTURE_GATE_ON);
+
+    ic->ptt            = PTT_RELEASED;
+    ic->last_beacon_us = 0;
+    ic->known_peers    = 0U;
+    ic->frames         = 0U;
+    ic->window_frames  = 0U;
+    ic->cpu_sum_us     = 0U;
+    ic->cpu_max_us     = 0U;
+    ic->active         = true;
+
+    printf("\n[B4b] INTERCOM GESTART: \"%s\" code %s | kring \"%s\" | audio UDP %u, discovery UDP %u\n",
+           cfg->name.text, IdentityNvs_node_code(&rt->identity).chars, cfg->kringen[0].text,
+           (unsigned)IC_AUDIO_PORT, (unsigned)UHURA_LAN_DISCOVERY_PORT);
+    BringupB4_intercom_print_menu();
+    return true;
+}
+
+void BringupB4_intercom_stop(BringupTaskContext_Owned *ctx) {
+    assert(ctx != NULL);
+    B4Intercom_Owned *ic = &ctx->rt->intercom;
+    if (!ic->active) {
+        return;
+    }
+    IntercomCore_set_ptt(&ctx->psram_app->primary_core, PTT_RELEASED);
+    AudioI2s_set_capture(&ctx->rt->audio_i2s, CAPTURE_GATE_OFF);
+    vTaskDelay(pdMS_TO_TICKS(UHURA_FRAME_DURATION_MS + 5U));
+    drain_capture(ctx);
+    IntercomCore_wipe(&ctx->psram_app->primary_core); /* Session keys */
+    KringKeyring_wipe(&ic->keyring);
+    ic->active = false;
+    printf("[B4b] Intercom gestopt (geen bakens meer). Testmenu weer actief; [T] = opnieuw starten.\n");
+}
+
+void BringupB4_intercom_iteration(BringupTaskContext_Owned *ctx) {
+    assert(ctx != NULL);
+    B4Intercom_Owned *ic = &ctx->rt->intercom;
+    IntercomCore_Owned *core = &ctx->psram_app->primary_core;
+    if (!ic->active) {
+        return;
+    }
+
+    PcmFrame_Owned mic;
+    if (!capture_next(ctx, &mic)) {
+        PcmFrame_init_silence(&mic);
+        ++ic->capture_stalls;
+    }
+    const int64_t t0 = esp_timer_get_time();
+    const MonotonicTimeUs now = now_us();
+
+    NetUdp_on_link(&ic->net, WifiStation_status(&ctx->rt->wifi));
+    handle_discovery(ctx, core, now);
+    handle_audio_rx(ctx, core, now);
+
+    const PttButtonState btn = BoardSafeBoot_read_onboard_ptt(&ctx->rt->safe_boot, ctx->board);
+    if (btn != ic->ptt) {
+        ic->ptt = btn;
+        if (btn == PTT_PRESSED && ic->all_call) {
+            IntercomCore_set_targets(core, TargetPeerMask_all()); /* Everyone known right now */
+        }
+        IntercomCore_set_ptt_command(core, (PttCommandParams){ .button = btn, .call_kind = CALL_KIND_NORMAL_PTT });
+        printf("[B4 PTT] %s -> doel: ", (btn == PTT_PRESSED) ? ">>> SPREKEN" : "luisteren");
+        print_targets(ic->all_call, IntercomCore_selected_targets(core));
+        printf("\n");
+    }
+
+    PcmFrame_Owned spk;
+    IntercomCore_tick_frame(core, (IntercomTickParams){ .mic_pcm = PcmFrame_loan(&mic), .now = now }, &spk);
+    push_speaker(ctx, &spk);
+    drain_tx(ctx, core);
+
+    if (ic->last_beacon_us == 0 || (t0 - ic->last_beacon_us) >= (int64_t)UHURA_LAN_BEACON_INTERVAL_US) {
+        if (ic->net.joined_ip.addr_be != 0U) {
+            send_beacons(ctx);
+            ic->last_beacon_us = t0;
+        }
+    }
+
+    const uint64_t dt = (uint64_t)(esp_timer_get_time() - t0);
+    ic->cpu_sum_us += dt;
+    ic->cpu_max_us  = (dt > ic->cpu_max_us) ? dt : ic->cpu_max_us;
+    ++ic->window_frames;
+    ++ic->frames;
+}
+
+void BringupB4_intercom_status(BringupTaskContext_Owned *ctx) {
+    assert(ctx != NULL);
+    B4Intercom_Owned *ic = &ctx->rt->intercom;
+    IntercomCore_Owned *core = &ctx->psram_app->primary_core;
+    const MonotonicTimeUs now = now_us();
+    uint32_t online = 0U;
+    for (uint8_t id = 1U; id <= (uint8_t)UHURA_MAX_PEERS; ++id) {
+        if (IntercomCore_is_peer_online(core, (StationId){ .id = id }, now)) {
+            ++online;
+        }
+    }
+    const NetUdpStats ns = NetUdp_stats(&ic->net);
+    const AudioI2sStats as = AudioI2s_stats(&ctx->rt->audio_i2s);
+    const WifiStatus ws = WifiStation_status(&ctx->rt->wifi);
+    const uint64_t avg = (ic->window_frames > 0U) ? ic->cpu_sum_us / ic->window_frames : 0U;
+    printf("[B4b %4" PRIu64 "s] Wi-Fi %s %d dBm | posten online %" PRIu32 " | audio rx %" PRIu32
+           " tx %" PRIu32 " (fout %" PRIu32 ") | baken tx %" PRIu32 " rx %" PRIu32
+           " | CPU gem %" PRIu64 " us piek %" PRIu64 " us | mic-overrun %" PRIu32
+           " stall %" PRIu32 " | spk-vol %" PRIu32 " | heap %u KB\n",
+           now.us / 1000000ULL, WifiStation_state_name(ws.state), (int)ws.rssi.dbm, online,
+           ns.audio_rx, ns.audio_tx, ns.audio_tx_errors, ns.beacon_tx, ns.beacon_rx,
+           avg, ic->cpu_max_us, as.cap_overruns, ic->capture_stalls, ic->playback_full,
+           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024U));
+    ic->cpu_sum_us    = 0U;
+    ic->cpu_max_us    = 0U;
+    ic->window_frames = 0U;
+}
+
+static void print_peers(BringupTaskContext_Owned *ctx) {
+    IntercomCore_Owned *core = &ctx->psram_app->primary_core;
+    const MonotonicTimeUs now = now_us();
+    const TargetPeerMask targets = IntercomCore_selected_targets(core);
+    printf("\n[p] Posten (doel: ");
+    print_targets(ctx->rt->intercom.all_call, targets);
+    printf(")\n");
+    uint32_t n = 0U;
+    for (uint8_t id = 1U; id <= (uint8_t)UHURA_MAX_PEERS; ++id) {
+        const PeerInfo *pi = &core->peers[id - 1U];
+        if (!pi->is_configured) {
+            continue;
+        }
+        ++n;
+        const StationId st = { .id = id };
+        printf("  #%-2u %-16s %s  %s  ", (unsigned)id, pi->name,
+               CryptoIdentity_format_node_code(pi->node_id).chars,
+               IntercomCore_is_peer_online(core, st, now) ? "ONLINE " : "offline");
+        if (ctx->rt->intercom.net.peer_known[id]) {
+            print_endpoint(ctx->rt->intercom.net.peers[id]);
+        }
+        printf("%s\n", (ctx->rt->intercom.all_call || TargetPeerMask_contains(targets, st)) ? "  <- doel" : "");
+    }
+    if (n == 0U) {
+        printf("  (nog geen posten gevonden; zelfde kring en hetzelfde netwerk?)\n");
+    }
+}
+
+void BringupB4_intercom_handle_key(BringupTaskContext_Owned *ctx, B4Network_Owned *b4, ConsoleKey key) {
+    assert(ctx != NULL);
+    IntercomCore_Owned *core = &ctx->psram_app->primary_core;
+    if (key.ch >= '1' && key.ch <= '9') {
+        const StationId st = { .id = (uint8_t)(key.ch - '0') };
+        B4Intercom_Owned *ic = &ctx->rt->intercom;
+        const TargetPeerMask base = ic->all_call ? TargetPeerMask_none() : IntercomCore_selected_targets(core);
+        ic->all_call = false;
+        IntercomCore_set_targets(core, TargetPeerMask_contains(base, st)
+                                           ? TargetPeerMask_without_station(base, st)
+                                           : TargetPeerMask_with_station(base, st));
+        printf("  Doel: ");
+        print_targets(false, IntercomCore_selected_targets(core));
+        if (IntercomCore_selected_targets(core).bits == 0U) {
+            printf(" (post #%c nog niet gevonden: zie [p])", key.ch);
+        }
+        printf("\n");
+        return;
+    }
+    switch (key.ch) {
+        case '0':
+            ctx->rt->intercom.all_call = true;
+            IntercomCore_set_targets(core, TargetPeerMask_all());
+            printf("  Doel: ALLEN (All-Call)\n");
+            return;
+        case 'p': case 'P':
+            print_peers(ctx);
+            return;
+        case '+': case '=': case '-': case '_': {
+            const bool up = (key.ch == '+' || key.ch == '=');
+            const uint32_t cur = IntercomCore_effective_volume(core).pct;
+            uint32_t next = up ? cur + IC_VOLUME_STEP_PCT : ((cur > IC_VOLUME_STEP_PCT) ? cur - IC_VOLUME_STEP_PCT : 0U);
+            next = (next > 100U) ? 100U : next;
+            IntercomCore_set_user_volume(core, (VolumePercent){ .pct = (uint8_t)next });
+            printf("  Volume %u%% (digitaal; versterker vast op voedingsplafond %u%%)\n",
+                   (unsigned)next, (unsigned)ctx->rt->amp.ceiling.pct);
+            return;
+        }
+        case 't': case 'T':
+            BringupB4_intercom_stop(ctx);
+            return;
+        case 'i': case 'I': case 'F':
+            (void)BringupB4_handle_key(ctx, b4, key);
+            return;
+        case 'h': case 'H': case '?':
+            BringupB4_intercom_print_menu();
+            return;
+        case '\r': case '\n': case ' ':
+            return;
+        default:
+            printf("  Intercom actief: [t] stoppen voor test- en instelmenu's ([h] help)\n");
+            return;
+    }
+}

@@ -97,6 +97,7 @@ if(UHURA_BUILD_APP OR UHURA_BUILD_TESTS)
         src/core/tone_synth.c
         src/core/pcm_meter.c
         src/core/loopback_recorder.c
+        src/core/discovery_engine.c
         src/core/intercom_core.c
         src/core/switchboard_client.c
     )
@@ -263,4 +264,5 @@ if(UHURA_BUILD_TESTS)
     uhura_add_test(test_pcm_meter         tests/test_pcm_meter.c)
     uhura_add_test(test_loopback_recorder tests/test_loopback_recorder.c)
     uhura_add_test(test_node_config       tests/test_node_config.c)
+    uhura_add_test(test_discovery_engine  tests/test_discovery_engine.c)
 endif()

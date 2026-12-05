@@ -71,6 +71,7 @@ typedef struct {
 typedef struct {
     WifiState  state;
     Ipv4AddrBe ip;
+    Ipv4AddrBe netmask;
     WifiRssi   rssi;          /* 0 when not connected */
     uint32_t   disconnects;
     uint8_t    last_reason;   /* wifi_err_reason_t of the last disconnect */
@@ -80,6 +81,7 @@ typedef struct {
     void             *netif;           /* Opaque esp_netif_t* */
     _Atomic uint8_t   state;           /* WifiState, written by the IDF event task */
     _Atomic uint32_t  ip_be;
+    _Atomic uint32_t  netmask_be;
     _Atomic uint32_t  disconnects;
     _Atomic uint8_t   last_reason;
     uint32_t          backoff_ms;      /* Bring-up task only */

@@ -1,6 +1,6 @@
 # Ontwerp: Multi-Board ESP32 Architectuur & Stapsgewijze Hardware Bring-up (`Fase 2b`)
 
-> **Actuele Status (2026-12-05 — Stap B2 ✅, B3 ✅; Stap B4a ✅ op hardware (identiteit, instellingen, fabrieksreset); Wi-Fi-verbinding nog door gebruiker te testen; volgende: Stap B4b):**
+> **Actuele Status (2026-12-05 — B2 ✅, B3 ✅, B4a ✅; Stap B4b gebouwd (intercom-modus, discovery, spraakpad), tegenpost-test wacht op antenne + `uhura.exe`):**
 > - **Voltooid (`Stap B1 ✅`):** Multi-board ESP-IDF v6.1 architectuur (`firmware/esp32/` + `src/platform/esp32/`), zero-VLA/zero-`malloc` Fixed-Point `Opus 1.5.2` + *Monocypher* integratie, `VDD_ADC` (`GPIO36`) USB-C voedingsbewaking en real-time `20 ms` benchmark zijn **op het fysieke Sonocotta Louder-ESP32 H9 board (`COM8`) geflasht en 100% geslaagd** (`RX: 3,48 ms / 17,3%`, `TX: 11,96 ms / 59,7%`, `203 KB` vrije DMA-SRAM, `3,38 MB` vrije PSRAM).
 > - **Stap B2a ✅ (2026-12-05):** I²S0 full-duplex klok (APLL, `auto_clear`) loopt vóór `PDN#`, `TAS5805M` gevonden op **`0x2D`**, `DIE_ID = 0x00`, reset-defaults bevestigd, `DEEP SLEEP`, nul faults, en **bewezen dat `GPIO33` (`PDN#`) de chip echt uitschakelt**. Zie [Stap B2a resultaten](#stap-b2a--resultaten-op-hardware-2026-12-05).
 > - **Stap B2b ✅ (2026-12-05):** datasheet-conforme start (§7.5.3.1: Hi-Z → 5 ms → FAULTZ-pin → volume → `FAULT_CLEAR` → Play), `POWER_STATE = PLAY`, `FS_MON` 48 kHz, BCLK-ratio 64, `DIG_VOL 0x60` (−24 dB USB-C-plafond), 0 faults, eerste `440 Hz`-toon als 50/50 blokken zonder onderbreking. Zie [Stap B2b resultaten](#stap-b2b--resultaten-op-hardware-2026-12-05).
@@ -441,6 +441,55 @@ Gescript getest met `flash_com.ps1 -SendKeys "c4c4-4+m4mfx4r4c"` op `COM8`:
   - **A4.1:** zichtbaar op Windows en Linux binnen 2 s **nadat Wi-Fi verbonden is**;
   - **A4.2:** spraak van Windows/Linux naar de ESP32 klinkt helder;
   - **A4.3:** SW4 stuurt versleutelde spraak naar Windows en Linux.
+
+#### Stap B4b — Uitvoering & resultaten (2026-12-05)
+**Gebouwd:**
+- **`core/discovery_engine.c`** (puur, `tests/test_discovery_engine.c`):
+  - eigen baken bouwen per kring;
+  - een ontvangen baken openen met de keyring;
+  - eigen reflectie negeren;
+  - de peer toevoegen aan `IntercomCore`, met het audio-endpoint = IP van de afzender + de audiopoort uit het baken;
+  - een loop-vrije `UNICAST_REPLY`-echo maken.
+
+  Getest:
+  - A↔B koppelen in één echo;
+  - geen antwoord op een antwoord;
+  - een vreemde kring wordt genegeerd;
+  - geknoeide of te korte pakketten worden afgewezen.
+
+  De naam is `DiscoveryEngine_*`, omdat `LanDiscovery_*` al in de Linux- en Windows-adapters bestaat; die hebben nog een eigen kopie van deze logica.
+- **`net_udp_esp32.c`:**
+  - poort 4711: unicast spraak naar elk endpoint (invariant #4);
+  - poort 4710: subnet-broadcast (`ip | ~netmask`) plus multicast `239.255.85.72` (IGMP-join na elke (her)verbinding, TTL 1, geen loopback), en de unicast-echo;
+  - niet-blokkerend, met begrensde lussen.
+- **`bringup_b4_intercom.c`:** de intercom-modus.
+  - Hij start automatisch als Wi-Fi is ingesteld; `[t]` stopt, `[T]` start opnieuw.
+  - Per I²S-microfoonblok (20 ms, dezelfde klok als de speaker):
+    1. multicast-join;
+    2. discovery ontvangen (max 8);
+    3. audio ontvangen (max 32);
+    4. SW4 = spreekknop;
+    5. `IntercomCore_tick_frame`;
+    6. speakerframe naar de afspeelbuffer (2 frames voorbuffer, nooit meer dan 120 ms latentie);
+    7. versturen;
+    8. elke 5 s bakens.
+  - De taak draait in B4 op **Core 1**; Wi-Fi en lwIP draaien op Core 0.
+  - **Volume:** `IntercomCore` schaalt digitaal (ook het noodvolume, net als Linux/Windows); de TAS5805M staat vast op het voedingsplafond. Op USB-C kan het dus nooit harder dan −24 dB.
+  - **All-Call is een stand van de adapter.** `IntercomCore_set_targets` filtert op al bekende posten; daarom wordt "iedereen" bij **elke** druk op de spreekknop opnieuw gekozen (vondst: zonder dat bleef het doel "niemand" zolang er nog geen post bekend was).
+  - Toetsen: `[0]` iedereen, `[1]`–`[9]` één post aan/uit, `[p]` posten, `[+]`/`[-]` volume, `[i]` info, `[F]` reset.
+  - Elke 5 s een statusregel: Wi-Fi, posten online, audio rx/tx, bakens, CPU per frame, overruns, heap.
+
+**Gemeten zonder tegenpost** (Wi-Fi kwam zonder antenne niet tot stand):
+- intercom-modus stabiel, **CPU gemiddeld 0,59 ms, piek 0,81 ms per frame** (geen spraak, geen posten);
+- 0 microfoon-overruns, 0 stalls;
+- interne heap 63 KB;
+- `[t]`/`[T]` stoppen en starten zonder reboot.
+
+**Nog te testen (A4.1–A4.3), vraagt eerst de externe antenne:**
+- `uhura.exe` op Windows (zelfde Wi-Fi, kring `thuis`) moet de ESP32 binnen 2 s na verbinden als post tonen;
+- spraak Windows → ESP32 helder;
+- SW4 → Windows.
+- Daarbij CPU per frame tijdens spraak meten (verwacht ≤ 12 ms, zie B1/B3).
 
 **B4c — Care-Listen & robuustheid**
 - De allow-listen-lijst staat alleen lokaal (invariant #5).

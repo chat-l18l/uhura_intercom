@@ -2,6 +2,7 @@
 #define UHURA_PLATFORM_ESP32_BRINGUP_H
 
 #include "core/audio_dsp.h"
+#include "core/discovery_engine.h"
 #include "core/intercom_core.h"
 #include "core/loopback_recorder.h"
 #include "core/opus_codec.h"
@@ -13,6 +14,7 @@
 #include "platform/esp32/console_uart_esp32.h"
 #include "platform/esp32/i2c_bus_esp32.h"
 #include "platform/esp32/identity_nvs_esp32.h"
+#include "platform/esp32/net_udp_esp32.h"
 #include "platform/esp32/net_wifi_esp32.h"
 #include "platform/esp32/power_sense_esp32.h"
 
@@ -46,6 +48,24 @@ typedef struct {
     SwitchboardClient_Owned sb_client;
 } EspPsramAppArena_Owned;
 
+/* Step B4b live intercom state (bring-up task only) */
+typedef struct {
+    NetUdp_Owned       net;
+    KringKeyring_Owned keyring;        /* Secret: wiped on stop */
+    BootSessionSalt    boot_salt;
+    PttButtonState     ptt;
+    int64_t            last_beacon_us;
+    uint32_t           frames;
+    uint32_t           capture_stalls;  /* No mic block within 100 ms */
+    uint32_t           playback_full;   /* Speaker ring full: frame dropped */
+    uint64_t           cpu_sum_us;      /* rx + tick + tx per frame */
+    uint64_t           cpu_max_us;
+    uint32_t           window_frames;
+    uint16_t           known_peers;     /* Bit per StationId already announced */
+    bool               all_call;        /* PTT targets every peer known AT PRESS time */
+    bool               active;
+} B4Intercom_Owned;
+
 typedef struct {
     BoardSafeBoot_Owned safe_boot;
     PowerSense_Owned    power_sense;
@@ -55,6 +75,7 @@ typedef struct {
     ConsoleUart_Owned   console;     /* Step B2c+: non-blocking UART menu input */
     IdentityNvs_Owned   identity;    /* Step B4+: key + local config (secrets, SRAM) */
     WifiStation_Owned   wifi;        /* Step B4+ */
+    B4Intercom_Owned    intercom;    /* Step B4b */
     StaticTask_t        core_task_tcb;
     StackType_t         core_task_stack[BRINGUP_CORE_TASK_STACK_BYTES / sizeof(StackType_t)];
 } EspInternalRuntime_Owned;
@@ -124,5 +145,23 @@ void BringupB4_print_menu(void);
 /* Handles [w] [S] [n] [k] [a] [i] [F]; returns false for keys it does not own */
 NODISCARD bool BringupB4_handle_key(BringupTaskContext_Owned *ctx, B4Network_Owned *b4,
                                     ConsoleKey key);
+
+/* ---- Step B4b live intercom (bringup_b4_intercom.c) ---- */
+
+/* Starts the encrypted intercom (IntercomCore + discovery + speech). Needs B4a. */
+NODISCARD bool BringupB4_intercom_start(BringupTaskContext_Owned *ctx);
+void BringupB4_intercom_stop(BringupTaskContext_Owned *ctx);
+NODISCARD bool BringupB4_intercom_is_active(const BringupTaskContext_Owned *ctx);
+
+/* One 20 ms intercom iteration, paced by the I2S microphone clock */
+void BringupB4_intercom_iteration(BringupTaskContext_Owned *ctx);
+
+/* 5 s status line while the intercom runs */
+void BringupB4_intercom_status(BringupTaskContext_Owned *ctx);
+
+void BringupB4_intercom_print_menu(void);
+
+/* While the intercom runs it owns ALL keys (audio paths are in use) */
+void BringupB4_intercom_handle_key(BringupTaskContext_Owned *ctx, B4Network_Owned *b4, ConsoleKey key);
 
 #endif /* UHURA_PLATFORM_ESP32_BRINGUP_H */
