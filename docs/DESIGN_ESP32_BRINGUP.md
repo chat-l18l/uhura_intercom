@@ -1,9 +1,10 @@
 # Ontwerp: Multi-Board ESP32 Architectuur & Stapsgewijze Hardware Bring-up (`Fase 2b`)
 
-> **Actuele Status (2026-12-05 — Stap B2a ✅ geslaagd op hardware, volgende: Stap B2b):**
+> **Actuele Status (2026-12-05 — Stap B2a ✅ en B2b ✅ op hardware, volgende: Stap B2c):**
 > - **Voltooid (`Stap B1 ✅`):** Multi-board ESP-IDF v6.1 architectuur (`firmware/esp32/` + `src/platform/esp32/`), zero-VLA/zero-`malloc` Fixed-Point `Opus 1.5.2` + *Monocypher* integratie, `VDD_ADC` (`GPIO36`) USB-C voedingsbewaking en real-time `20 ms` benchmark zijn **op het fysieke Sonocotta Louder-ESP32 H9 board (`COM8`) geflasht en 100% geslaagd** (`RX: 3,48 ms / 17,3%`, `TX: 11,96 ms / 59,7%`, `203 KB` vrije DMA-SRAM, `3,38 MB` vrije PSRAM).
 > - **Stap B2a ✅ (2026-12-05):** I²S0 full-duplex klok (APLL, `auto_clear`) loopt vóór `PDN#`, `TAS5805M` gevonden op **`0x2D`**, `DIE_ID = 0x00`, reset-defaults bevestigd, `DEEP SLEEP`, nul faults, en **bewezen dat `GPIO33` (`PDN#`) de chip echt uitschakelt**. Zie [Stap B2a resultaten](#stap-b2a--resultaten-op-hardware-2026-12-05).
-> - **Volgende stap bij hervatten (`Stap B2b`):** Hi-Z → volume (USB-C cap) → `FAULT_CLEAR` → Play + `1,0 s` `440 Hz` toon.
+> - **Stap B2b ✅ (2026-12-05):** datasheet-conforme start (§7.5.3.1: Hi-Z → 5 ms → FAULTZ-pin → volume → `FAULT_CLEAR` → Play), `POWER_STATE = PLAY`, `FS_MON` 48 kHz, BCLK-ratio 64, `DIG_VOL 0x60` (−24 dB USB-C-plafond), 0 faults, eerste `440 Hz`-toon als 50/50 blokken zonder onderbreking. Zie [Stap B2b resultaten](#stap-b2b--resultaten-op-hardware-2026-12-05).
+> - **Volgende stap bij hervatten (`Stap B2c`):** UHURA-chime op `ToneSynth`, UART-menu (`[c]`/`[4]`/`[+]`/`[-]`/`[m]`/`[f]`) met toetsdoorvoer in `flash_com.ps1`, en I²C-fouttest (A2.4).
 
 Dit document specificeert de modulaire **Multi-Board ESP32-architectuur** (`firmware/esp32/` + `src/platform/esp32/`) en het veilige, **stapsgewijze bring-up plan (`Stap B1 t/m B4`)** voor het UHURA-intercomsysteem.
 
@@ -255,7 +256,7 @@ We bouwen en flashen de **Louder-ESP32 H9** in **vier kleine, afzonderlijk verif
 
 #### Stap B2 — Opgesplitst in drie hardware-verifieerbare substappen
 - **B2a — Klok, I²C-scan & registers uitlezen (speaker blijft stil):** `i2c_bus_esp32.c`, `audio_i2s_esp32.c` (`AudioI2s_Owned`, I2S0 TX+RX samen aangemaakt, APLL, `auto_clear`, `audio_io_task` op Core 1 met `8 KB` SRAM-stack), `amp_tas5805m.c` (alleen `PDN#` → `DEEP SLEEP` + uitlezen), `bringup_b2_esp32.c`. Pure registerlogica in `tas5805m_regs.h` (header-only, host-getest in `tests/test_tas5805m_regs.c`).
-- **B2b — Play & `440 Hz`:** `RESET_CTRL` → Hi-Z (DSP aan) → volume via `PowerSense`-cap (`demping_halve_dB = (100 − pct) × 64 / 100`, `0 %` = `0xFF` mute) → ≥ 5 ms → `FAULT_CLEAR` → Play.
+- **B2b — Play & `440 Hz`:** datasheet §7.5.3.1: Hi-Z (DSP aan) → ≥ 5 ms → ADR/FAULT#-pin als FAULTZ-uitgang → volume via `PowerSense`-plafond (`demping_halve_dB = (100 − pct) × 64 / 100`, `0 %` = `0xFF` mute) → `FAULT_CLEAR` → Play. **Géén `RESET_CTRL`**: dat staat niet in de opstartprocedure, de `PDN#`-puls is al een volledige reset, en `RST_MOD` wist ook het DSP-coëfficiënten-RAM. Toon via de pure `core/tone_synth.c` (256-punts Q15-sinus, lineaire 5 ms fade-in/out, host-getest).
 - **B2c — Chime, UART-menu & fouttest:** pure `ToneSynth_Owned` in `core/` met 5 ms fades, `SW4`, en toetsdoorvoer in `flash_com.ps1` (die leest nu alleen).
 - **Stap wisselen:** `pixi run esp-stage-louder B2` (zet de Kconfig-keuze in de bestaande build-`sdkconfig`; `sdkconfig.defaults` overschrijft een bestaande sdkconfig niet).
 
@@ -274,6 +275,20 @@ We bouwen en flashen de **Louder-ESP32 H9** in **vier kleine, afzonderlijk verif
 | **Hoorbaar (A2.1, deel 1)** | Speaker op `U10`/`U11`: **geen plop of ruis** bij flashen, opstarten en `PDN#` hoog (bevestigd door gebruiker) |
 
 **Open observatie:** bij de eerste scan na boot (`PDN#` al ~800 ms laag via `BoardSafeBoot` + `R9`) ACKt `0x2D` tóch, terwijl de chip 15 ms na een `PDN#`-puls níet ACKt. Niet veiligheidskritisch (de registerreset is bewezen), wel nog onverklaard; een meting van ACK vs. tijd na `PDN#` laag kan dit ophelderen.
+
+#### Stap B2b — Resultaten op hardware (2026-12-05)
+| Check | Gemeten op Louder-ESP32 H9 (`COM8`, USB-C `4.960 mV`) |
+|---|---|
+| `POWER_STATE (0x68)` | `0x03` = **PLAY** (`DEVICE_CTRL_2 = 0x03`) |
+| Volume | `DIG_VOL_CTL = 0x60` = −24,0 dB (USB-C-plafond 25 %) |
+| Klokdetectie | `FS_MON = 0x09` (**48 kHz**), `BCK_MON = 0x40` (**64 × fs**), `CLKDET_STATUS = 0x08` |
+| Faults | `CHAN_FAULT`, `GLOBAL_FAULT1/2`, `OT_WARNING` = `0x00`; `AMP_FAULT#` (nu echte FAULTZ-uitgang) hoog |
+| `440 Hz`, 1,0 s, −6 dBFS | 50 frames gemaakt, **50 audioblokken** naar I²S, **1** audio→stilte-overgang (= geen onderbreking), 0 I/O-fouten |
+| Live (5 s-interval) | `PLAY`, `TX = RX`, `err = 0`, VDD `4.930–4.970 mV` tijdens toon |
+
+**Bring-up les:** een `assert` in de bring-up-taak (frame geleend vóór `PcmFrame_init_silence`) gaf een reboot-lus; elke herstart doorliep weer PDN# → Play. Het `_Owned`/`_Loaned`-contract (`PcmFrame_loan_mut` eist `is_valid`) ving de fout direct.
+
+**Hoorbaar (A2.1/A2.3, bevestigd door gebruiker):** geen plop bij Play, zuivere `440 Hz`-toon, geen tik bij begin of einde.
 
 ### Stap B3 — Audio-Capture (`I2S_DAT_IN` óf Synthetische TX-Toon) & Knoppen (`SW4` / `MCP23017`)
 - **Hardware nodig:** Zelfde opstelling als Stap B2; werkt **zowel zónder microfoonmodule** (via synthetische TX-modus + `SW4` knop) als **mét** een ingeprikte `ICS-43434`/`INMP441` module op `U7`/`U8` en/of `MCP23017` op I²C!

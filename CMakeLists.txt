@@ -93,6 +93,7 @@ if(UHURA_BUILD_APP OR UHURA_BUILD_TESTS)
         src/core/opus_codec.c
         src/core/jitter_buffer.c
         src/core/duplex_gate.c
+        src/core/tone_synth.c
         src/core/intercom_core.c
         src/core/switchboard_client.c
     )
@@ -253,4 +254,5 @@ if(UHURA_BUILD_TESTS)
     uhura_add_test(test_intercom_loopback tests/test_intercom_loopback.c)
     uhura_add_test(test_care_listen       tests/test_care_listen.c)
     uhura_add_test(test_tas5805m_regs     tests/test_tas5805m_regs.c)
+    uhura_add_test(test_tone_synth        tests/test_tone_synth.c)
 endif()

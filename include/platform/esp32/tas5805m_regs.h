@@ -21,6 +21,8 @@ typedef enum {
     TAS5805M_REG_BCK_MON        = 0x38,
     TAS5805M_REG_CLKDET_STATUS  = 0x39,
     TAS5805M_REG_DIG_VOL_CTL    = 0x4C,
+    TAS5805M_REG_ADR_PIN_CTRL   = 0x60,
+    TAS5805M_REG_ADR_PIN_CONFIG = 0x61,
     TAS5805M_REG_DIE_ID         = 0x67,
     TAS5805M_REG_POWER_STATE    = 0x68,
     TAS5805M_REG_AUTOMUTE_STATE = 0x69,
@@ -43,8 +45,34 @@ enum {
     TAS5805M_RESET_DEVICE_CTRL_2 = 0x10U, /* DIS_DSP=1, DEEP SLEEP */
     TAS5805M_RESET_SAP_CTRL1     = 0x02U, /* I2S, 24-bit word length */
     TAS5805M_RESET_DIG_VOL       = 0x30U, /* 0 dB */
-    TAS5805M_PDN_PROBE_DIG_VOL   = 0x31U  /* -0.5 dB: harmless marker for the PDN# reset proof */
+    TAS5805M_PDN_PROBE_DIG_VOL   = 0x31U, /* -0.5 dB: harmless marker for the PDN# reset proof */
+
+    /* Control values, datasheet SLASEH5D §7.6.1 */
+    TAS5805M_CTRL2_HIZ_DSP_ON    = 0x02U, /* DEVICE_CTRL_2: DIS_DSP=0, MUTE=0, Hi-Z */
+    TAS5805M_CTRL2_PLAY          = 0x03U, /* DEVICE_CTRL_2: DIS_DSP=0, MUTE=0, PLAY */
+    TAS5805M_FAULT_CLEAR_ANALOG  = 0x80U, /* FAULT_CLEAR bit 7 (write-clear) */
+    TAS5805M_ADR_PIN_FAULTZ      = 0x0BU, /* ADR_PIN_CONFIG 01011: ADR as FAULTZ output */
+    TAS5805M_ADR_PIN_OUTPUT      = 0x01U, /* ADR_PIN_CTRL ADR_OE=1 (reset: input!) */
+    TAS5805M_FS_MON_FS_MASK      = 0x0FU,
+    TAS5805M_FS_MON_48KHZ        = 0x09U, /* FS_MON[3:0] 1001 = 48 kHz */
+
+    /* Volume: 0 dB (0x30) at 100 %, -0.5 dB per register step, 32 dB span so that
+     * the USB-C ceiling of 25 % lands exactly on -24 dB (0x60). Never positive gain. */
+    TAS5805M_DIG_VOL_0DB         = 0x30U,
+    TAS5805M_DIG_VOL_MUTE        = 0xFFU,
+    TAS5805M_VOL_SPAN_HALF_DB    = 64U
 };
+
+static_assert(TAS5805M_DIG_VOL_0DB + ((100U - 25U) * TAS5805M_VOL_SPAN_HALF_DB) / 100U == 0x60U,
+              "25 % must map to -24 dB (0x60)");
+static_assert(TAS5805M_DIG_VOL_0DB + ((100U - 1U) * TAS5805M_VOL_SPAN_HALF_DB) / 100U < 0xFFU,
+              "Lowest audible step must stay below the mute code");
+
+/* Requested user volume and the ceiling allowed by the supply (USB-C cap) */
+typedef struct {
+    VolumePercent requested;
+    VolumePercent ceiling;
+} Tas5805mVolumeRequest;
 
 typedef enum {
     TAS5805M_POWER_DEEP_SLEEP = 0,
@@ -94,6 +122,40 @@ NODISCARD static inline const char *Tas5805m_power_state_name(Tas5805mPowerState
         case TAS5805M_POWER_PLAY:       return "PLAY";
         default:                        return "?";
     }
+}
+
+/* Effective volume = min(requested, ceiling, 100 %) */
+NODISCARD static inline VolumePercent Tas5805m_effective_volume(Tas5805mVolumeRequest req) {
+    uint8_t pct = req.requested.pct;
+    if (pct > req.ceiling.pct) {
+        pct = req.ceiling.pct;
+    }
+    if (pct > 100U) {
+        pct = 100U;
+    }
+    return (VolumePercent){ .pct = pct };
+}
+
+/* DIG_VOL_CTL code: 0 % -> mute (0xFF), 1..100 % -> 0x6F..0x30 (-31.5..0 dB) */
+NODISCARD static inline I2cRegVal Tas5805m_volume_to_dig_vol(Tas5805mVolumeRequest req) {
+    const VolumePercent eff = Tas5805m_effective_volume(req);
+    if (eff.pct == 0U) {
+        return (I2cRegVal){ .val = TAS5805M_DIG_VOL_MUTE };
+    }
+    const uint32_t atten_half_db = ((100U - (uint32_t)eff.pct) * TAS5805M_VOL_SPAN_HALF_DB) / 100U;
+    return (I2cRegVal){ .val = (uint8_t)(TAS5805M_DIG_VOL_0DB + atten_half_db) };
+}
+
+/* Detected BCLK cycles per audio frame: FS_MON[5:4] (2 MSBs) + BCK_MON[7:0] */
+NODISCARD static inline uint16_t Tas5805m_bclk_ratio(const Tas5805mRegSnapshot *snap) {
+    assert(snap != NULL);
+    const uint16_t high = (uint16_t)((snap->fs_mon.val >> 4U) & 0x03U);
+    return (uint16_t)((uint16_t)(high << 8U) | (uint16_t)snap->bck_mon.val);
+}
+
+NODISCARD static inline bool Tas5805m_fs_is_48k(const Tas5805mRegSnapshot *snap) {
+    assert(snap != NULL);
+    return (snap->fs_mon.val & TAS5805M_FS_MON_FS_MASK) == TAS5805M_FS_MON_48KHZ;
 }
 
 /* True if the snapshot still shows the untouched power-on register defaults.

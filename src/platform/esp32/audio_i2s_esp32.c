@@ -32,9 +32,14 @@ static void fill_next_tx_block(AudioI2s_Owned *ctx) {
     if (st == RING_OK && ctx->play_frame.is_valid) {
         expand_mono_to_stereo_slots(ctx);
         ctx->play_frame = (PcmFrame_Owned){0}; /* Frame consumed: invalidate */
+        ctx->last_block_was_audio = true;
     } else {
         memset(ctx->tx_words, 0, sizeof(ctx->tx_words));
         atomic_fetch_add_explicit(&ctx->counters.tx_silence_blocks, 1U, memory_order_relaxed);
+        if (ctx->last_block_was_audio) {
+            atomic_fetch_add_explicit(&ctx->counters.audio_to_silence, 1U, memory_order_relaxed);
+        }
+        ctx->last_block_was_audio = false;
     }
 }
 
@@ -176,6 +181,8 @@ NODISCARD AudioI2sStats AudioI2s_stats(const AudioI2s_Owned *ctx) {
     return (AudioI2sStats){
         .tx_blocks         = atomic_load_explicit(&ctx->counters.tx_blocks, memory_order_relaxed),
         .tx_silence_blocks = atomic_load_explicit(&ctx->counters.tx_silence_blocks,
+                                                  memory_order_relaxed),
+        .audio_to_silence  = atomic_load_explicit(&ctx->counters.audio_to_silence,
                                                   memory_order_relaxed),
         .rx_blocks         = atomic_load_explicit(&ctx->counters.rx_blocks, memory_order_relaxed),
         .io_errors         = atomic_load_explicit(&ctx->counters.io_errors, memory_order_relaxed)

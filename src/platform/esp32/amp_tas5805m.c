@@ -147,12 +147,78 @@ NODISCARD AmpError Tas5805mAmp_write_reg(Tas5805mAmp_Owned *ctx, Tas5805mReg reg
     return amp_write(ctx, reg, val);
 }
 
+NODISCARD AmpError Tas5805mAmp_start_play(Tas5805mAmp_Owned *ctx, Tas5805mVolumeRequest volume) {
+    assert(ctx != NULL);
+    assert(ctx->is_initialized);
+    if (!ctx->is_powered || !ctx->is_attached) {
+        return AMP_ERR_NOT_POWERED;
+    }
+
+    /* §7.5.3.1 step 4: clocks are stable -> Hi-Z with DSP enabled */
+    AmpError err = amp_write(ctx, TAS5805M_REG_DEVICE_CTRL_2,
+                             (I2cRegVal){ .val = TAS5805M_CTRL2_HIZ_DSP_ON });
+    if (err != AMP_OK) {
+        return err;
+    }
+    vTaskDelay(pdMS_TO_TICKS(TAS5805M_HIZ_SETTLE_MS + 1U)); /* step 5: >= 5 ms */
+
+    /* ADR/FAULT# is an input after reset: make it the FAULTZ output so GPIO34
+     * really reports faults (§7.6.1.24/25). Address strap was latched at PDN#. */
+    const I2cRegVal dig_vol = Tas5805m_volume_to_dig_vol(volume);
+    err = amp_write(ctx, TAS5805M_REG_ADR_PIN_CONFIG, (I2cRegVal){ .val = TAS5805M_ADR_PIN_FAULTZ });
+    if (err == AMP_OK) {
+        err = amp_write(ctx, TAS5805M_REG_ADR_PIN_CTRL, (I2cRegVal){ .val = TAS5805M_ADR_PIN_OUTPUT });
+    }
+    if (err == AMP_OK) {
+        err = amp_write(ctx, TAS5805M_REG_DIG_VOL_CTL, dig_vol); /* Volume BEFORE Play */
+    }
+    if (err == AMP_OK) {
+        err = amp_write(ctx, TAS5805M_REG_FAULT_CLEAR, (I2cRegVal){ .val = TAS5805M_FAULT_CLEAR_ANALOG });
+    }
+    if (err == AMP_OK) {
+        err = amp_write(ctx, TAS5805M_REG_DEVICE_CTRL_2, (I2cRegVal){ .val = TAS5805M_CTRL2_PLAY });
+    }
+    if (err != AMP_OK) {
+        return err;
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(TAS5805M_PLAY_SETTLE_MS));
+    I2cRegVal state = {0};
+    err = amp_read(ctx, TAS5805M_REG_POWER_STATE, &state);
+    if (err != AMP_OK) {
+        return err;
+    }
+    if (Tas5805m_decode_power_state(state) != TAS5805M_POWER_PLAY) {
+        return AMP_ERR_STATE;
+    }
+
+    ctx->volume     = Tas5805m_effective_volume(volume);
+    ctx->ceiling    = volume.ceiling;
+    ctx->is_playing = true;
+    return AMP_OK;
+}
+
+void Tas5805mAmp_shutdown(Tas5805mAmp_Owned *ctx) {
+    assert(ctx != NULL);
+    if (!ctx->is_initialized) {
+        return;
+    }
+    if (ctx->is_powered && ctx->is_attached) {
+        /* Best effort: an I2C failure here must not prevent PDN# going LOW */
+        (void)amp_write(ctx, TAS5805M_REG_DEVICE_CTRL_2,
+                        (I2cRegVal){ .val = TAS5805M_CTRL2_HIZ_DSP_ON });
+        vTaskDelay(pdMS_TO_TICKS(TAS5805M_SHUTDOWN_MS + 1U));
+    }
+    Tas5805mAmp_force_power_down(ctx);
+}
+
 void Tas5805mAmp_force_power_down(Tas5805mAmp_Owned *ctx) {
     assert(ctx != NULL);
     if (!ctx->is_initialized) {
         return;
     }
     (void)gpio_set_level((gpio_num_t)ctx->pdn_pin.pin, 0U);
+    ctx->is_playing  = false;
     ctx->is_powered  = false;
     ctx->is_attached = false; /* Must re-attach (re-verify DIE_ID) after next power-up */
 }

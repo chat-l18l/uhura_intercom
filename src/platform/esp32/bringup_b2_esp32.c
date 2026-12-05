@@ -1,5 +1,6 @@
 #include "platform/esp32/bringup_esp32.h"
 
+#include "core/tone_synth.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 
@@ -18,15 +19,35 @@
  *   7. PDN# proof: marker 0x31 in DIG_VOL -> PDN# LOW/HIGH -> must read 0x30
  *      again, proving GPIO33 really resets/powers down the amp (A2.4 safe state)
  *
- * The output stage is never switched on in B2a: no RESET_CTRL, no Hi-Z/Play.
- * Any I2C failure after PDN# release forces PDN# LOW again (A2.4: no reboot).
+ * Step B2b (only if every B2a check passed) — first sound:
+ *   8. Datasheet §7.5.3.1 start-up: Hi-Z (DSP on) -> 5 ms -> FAULTZ pin ->
+ *      volume at the supply ceiling (USB-C: 25 % = -24 dB) -> FAULT_CLEAR -> PLAY
+ *   9. Readback: PLAY, FS_MON = 48 kHz, BCLK ratio 64, no faults, FAULT# high
+ *  10. 1.0 s 440 Hz at -6 dBFS with 5 ms fades (core ToneSynth) via the SPSC
+ *      ring; verifies exactly 50 audio blocks and no mid-tone underrun
+ *  Afterwards SW4 replays the tone; live supervision shuts the amp down
+ *  (Hi-Z -> 6 ms -> PDN# LOW) on any fault or I2C error (A2.4: no reboot).
  * ========================================================================= */
 
 enum {
     B2_SCAN_PROBE_TIMEOUT_MS   = 10U,
     B2_CLOCK_PROOF_MS          = 200U, /* ~10 blocks of 20 ms */
-    B2_CLOCK_PROOF_MIN_BLOCKS  = 5U
+    B2_CLOCK_PROOF_MIN_BLOCKS  = 5U,
+    B2_TONE_FREQ_HZ            = 440U,
+    B2_TONE_DURATION_MS        = 1000U,
+    B2_TONE_FADE_MS            = 5U,
+    B2_TONE_PEAK_Q15           = 16384U, /* -6 dBFS */
+    B2_TONE_FRAMES             = B2_TONE_DURATION_MS / UHURA_FRAME_DURATION_MS,
+    B2_RING_TARGET_FILL        = 4U,     /* 80 ms queued ahead of the audio task */
+    B2_PRODUCER_PERIOD_MS      = 5U,
+    B2_PRODUCER_MAX_ITERATIONS = 2000U,  /* 10 s hard bound on the producer loop */
+    B2_DRAIN_MS                = 60U     /* Last audio block + one zero block */
 };
+
+static_assert((uint32_t)B2_RING_TARGET_FILL < (uint32_t)UHURA_SPSC_RING_CAPACITY,
+              "Producer target must fit the ring");
+static_assert((uint32_t)B2_TONE_FRAMES * (uint32_t)UHURA_FRAME_DURATION_MS == (uint32_t)B2_TONE_DURATION_MS,
+              "Tone must be a whole number of 20 ms frames");
 
 typedef struct {
     bool supply_ok;
@@ -99,8 +120,8 @@ static void print_snapshot(const Tas5805mRegSnapshot *s) {
 static void enter_safe_state(BringupTaskContext_Owned *ctx, const char *reason) {
     assert(ctx != NULL);
     assert(reason != NULL);
-    Tas5805mAmp_force_power_down(&ctx->rt->amp);
-    printf("  ! VEILIGE STAND: %s -> PDN# (GPIO%d) LAAG, versterker uit. Geen reboot.\n",
+    Tas5805mAmp_shutdown(&ctx->rt->amp); /* Hi-Z (best effort) -> 6 ms -> PDN# LOW */
+    printf("  ! VEILIGE STAND: %s -> Hi-Z + PDN# (GPIO%d) LAAG, versterker uit. Geen reboot.\n",
            reason, (int)ctx->board->amp_pdn_pin.pin);
 }
 
@@ -276,7 +297,7 @@ NODISCARD static B2aVerdict run_step_b2a(BringupTaskContext_Owned *ctx) {
     return v;
 }
 
-static void print_verdict(B2aVerdict v) {
+NODISCARD static bool print_verdict(B2aVerdict v) {
     const bool all_ok = v.supply_ok && v.i2c_bus_ok && v.clock_ok && v.amp_found &&
                         v.die_id_ok && v.reset_default_ok && v.deep_sleep_ok &&
                         v.fault_pin_idle && v.pdn_reset_proven;
@@ -293,12 +314,171 @@ static void print_verdict(B2aVerdict v) {
     printf("  (info) I2C-ACK bij PDN# LAAG    : %s\n", v.amp_acks_while_pdn_low ? "ja" : "nee");
     printf("========================================================================\n");
     printf("  STAP B2a EINDOORDEEL : %s\n", all_ok ? "ALLE CHECKS GESLAAGD (PASS)" : "FOUT GEVONDEN!");
-    printf("  Luister: er hoort NU nog geen plop of ruis uit de speaker te komen.\n");
     printf("========================================================================\n\n");
+    return all_ok;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Step B2b                                                                   */
+/* ------------------------------------------------------------------------- */
+
+typedef struct {
+    uint32_t pushed_frames;
+    uint32_t audio_blocks;     /* Non-zero blocks the audio task sent to I2S */
+    uint32_t audio_to_silence; /* 1 = clean end, > 1 = underrun gap mid-tone */
+    uint32_t io_errors;
+} TonePlaybackReport;
+
+typedef struct {
+    bool play_ok;
+    bool volume_ok;
+    bool fs_48k_ok;
+    bool bclk_64_ok;
+    bool no_faults;
+    bool fault_pin_idle;
+    bool tone_blocks_ok;
+    bool tone_no_underrun;
+} B2bVerdict;
+
+NODISCARD static ToneParams b2_test_tone(void) {
+    return (ToneParams){
+        .freq     = { .hz = (uint16_t)B2_TONE_FREQ_HZ },
+        .duration = { .ms = B2_TONE_DURATION_MS },
+        .fade     = { .ms = B2_TONE_FADE_MS },
+        .peak     = { .q15 = (uint16_t)B2_TONE_PEAK_Q15 }
+    };
+}
+
+/* Producer side of the playback SPSC ring: keeps ~80 ms queued until the tone
+ * is fully rendered, then waits for the audio task to drain the ring. */
+NODISCARD static TonePlaybackReport play_test_tone(BringupTaskContext_Owned *ctx,
+                                                   ToneSynth_Owned          *synth) {
+    assert(ctx != NULL);
+    assert(synth != NULL);
+    SpscPcmRing_Owned *ring = &ctx->sram_audio->playback_ring;
+    const AudioI2sStats before = AudioI2s_stats(&ctx->rt->audio_i2s);
+    TonePlaybackReport rep = {0};
+
+    const ToneSynthError terr = ToneSynth_start(synth, b2_test_tone());
+    assert(terr == TONE_SYNTH_OK);
+    (void)terr;
+
+    for (uint32_t it = 0U; it < B2_PRODUCER_MAX_ITERATIONS; ++it) {
+        while (ToneSynth_is_active(synth) &&
+               SpscPcmRing_available_slots(ring).count < B2_RING_TARGET_FILL) {
+            PcmFrame_Owned frame;
+            PcmFrame_init_silence(&frame); /* Valid owned frame before lending it out */
+            (void)ToneSynth_render(synth, PcmFrame_loan_mut(&frame));
+            const RingStatus rs = SpscPcmRing_push_move(ring, &frame);
+            assert(rs == RING_OK); /* Fill target < capacity: can never be full */
+            (void)rs;
+            ++rep.pushed_frames;
+        }
+        if (!ToneSynth_is_active(synth) && SpscPcmRing_available_slots(ring).count == 0U) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(B2_PRODUCER_PERIOD_MS));
+    }
+    vTaskDelay(pdMS_TO_TICKS(B2_DRAIN_MS));
+
+    const AudioI2sStats after = AudioI2s_stats(&ctx->rt->audio_i2s);
+    rep.audio_blocks     = (after.tx_blocks - before.tx_blocks) -
+                           (after.tx_silence_blocks - before.tx_silence_blocks);
+    rep.audio_to_silence = after.audio_to_silence - before.audio_to_silence;
+    rep.io_errors        = after.io_errors - before.io_errors;
+    return rep;
+}
+
+static void print_tone_report(TonePlaybackReport rep) {
+    printf("  - Frames gemaakt : %" PRIu32 " (verwacht %u)\n",
+           rep.pushed_frames, (unsigned)B2_TONE_FRAMES);
+    printf("  - Audio-blokken  : %" PRIu32 " naar I2S (verwacht %u)\n",
+           rep.audio_blocks, (unsigned)B2_TONE_FRAMES);
+    printf("  - Audio->stilte  : %" PRIu32 " (1 = schoon einde, >1 = onderbreking!)\n",
+           rep.audio_to_silence);
+    printf("  - I/O-fouten     : %" PRIu32 "\n", rep.io_errors);
+}
+
+NODISCARD static bool run_step_b2b(BringupTaskContext_Owned *ctx, ToneSynth_Owned *synth) {
+    assert(ctx != NULL);
+    EspInternalRuntime_Owned *rt = ctx->rt;
+    B2bVerdict v = {0};
+
+    printf("========================================================================\n");
+    printf("  UHURA INTERCOM - ESP32 BRING-UP STAP B2b (PLAY & 440 Hz TESTTOON)\n");
+    printf("========================================================================\n");
+
+    /* --- [B2.7] Datasheet start-up to PLAY at the supply volume ceiling --- */
+    PowerSenseReading pwr = {0};
+    (void)PowerSense_read(&rt->power_sense, &pwr);
+    const Tas5805mVolumeRequest vol = {
+        .requested = pwr.recommended_max_volume, /* Start exactly at the safe ceiling */
+        .ceiling   = pwr.recommended_max_volume
+    };
+    const I2cRegVal expected_vol = Tas5805m_volume_to_dig_vol(vol);
+    printf("\n[B2.7] Hi-Z (DSP aan) -> 5 ms -> FAULTZ-pin -> volume -> FAULT_CLEAR -> PLAY:\n");
+    printf("  - Voeding        : %" PRIu32 " mV -> plafond %u%% (DIG_VOL 0x%02X = -%u.%u dB)\n",
+           pwr.vdd_mv.mv, (unsigned)vol.ceiling.pct, (unsigned)expected_vol.val,
+           (unsigned)((expected_vol.val - TAS5805M_DIG_VOL_0DB) / 2U),
+           (unsigned)(((expected_vol.val - TAS5805M_DIG_VOL_0DB) % 2U) * 5U));
+
+    const AmpError perr = Tas5805mAmp_start_play(&rt->amp, vol);
+    if (perr != AMP_OK) {
+        printf("  ! Tas5805mAmp_start_play fout %d\n", (int)perr);
+        enter_safe_state(ctx, "PLAY niet bereikt");
+        return false;
+    }
+    Tas5805mRegSnapshot snap = {0};
+    if (Tas5805mAmp_read_snapshot(&rt->amp, &snap) != AMP_OK) {
+        enter_safe_state(ctx, "I2C-fout na PLAY");
+        return false;
+    }
+    v.play_ok        = Tas5805m_decode_power_state(snap.power_state) == TAS5805M_POWER_PLAY;
+    v.volume_ok      = snap.dig_vol.val == expected_vol.val;
+    v.fs_48k_ok      = Tas5805m_fs_is_48k(&snap);
+    v.bclk_64_ok     = Tas5805m_bclk_ratio(&snap) == 64U;
+    v.no_faults      = !Tas5805m_snapshot_has_fault(&snap);
+    v.fault_pin_idle = !Tas5805mAmp_fault_pin_asserted(&rt->amp);
+    print_snapshot(&snap);
+    printf("  - Gedetecteerd   : fs %s, BCLK-ratio %u (verwacht 48 kHz / 64)\n",
+           v.fs_48k_ok ? "48 kHz" : "FOUT", (unsigned)Tas5805m_bclk_ratio(&snap));
+    printf("  - AMP_FAULT#     : %s (nu FAULTZ-uitgang)\n",
+           v.fault_pin_idle ? "HOOG (rust)" : "LAAG (FAULT!)");
+    if (!v.play_ok || !v.no_faults || !v.fault_pin_idle) {
+        enter_safe_state(ctx, "fault of verkeerde state na PLAY");
+        return false;
+    }
+
+    /* --- [B2.8] First sound: 1.0 s 440 Hz with 5 ms fades --- */
+    printf("\n[B2.8] 440 Hz, 1,0 s, -6 dBFS, 5 ms fades (luister naar de speaker!):\n");
+    const TonePlaybackReport rep = play_test_tone(ctx, synth);
+    print_tone_report(rep);
+    v.tone_blocks_ok   = (rep.pushed_frames == B2_TONE_FRAMES) &&
+                         (rep.audio_blocks == B2_TONE_FRAMES) && (rep.io_errors == 0U);
+    v.tone_no_underrun = (rep.audio_to_silence == 1U);
+
+    const bool all_ok = v.play_ok && v.volume_ok && v.fs_48k_ok && v.bclk_64_ok &&
+                        v.no_faults && v.fault_pin_idle && v.tone_blocks_ok && v.tone_no_underrun;
+    printf("\n------------------------------------------------------------------------\n");
+    printf("  POWER_STATE = PLAY              : %s\n", pass_fail(v.play_ok));
+    printf("  DIG_VOL = plafond (0x%02X)        : %s\n", (unsigned)expected_vol.val, pass_fail(v.volume_ok));
+    printf("  FS_MON = 48 kHz                 : %s\n", pass_fail(v.fs_48k_ok));
+    printf("  BCLK-ratio = 64                 : %s\n", pass_fail(v.bclk_64_ok));
+    printf("  Geen fault-bits                 : %s\n", pass_fail(v.no_faults));
+    printf("  AMP_FAULT# (FAULTZ) in rust     : %s\n", pass_fail(v.fault_pin_idle));
+    printf("  50 toonblokken, 0 I/O-fouten    : %s\n", pass_fail(v.tone_blocks_ok));
+    printf("  Geen onderbreking in de toon    : %s\n", pass_fail(v.tone_no_underrun));
+    printf("========================================================================\n");
+    printf("  STAP B2b EINDOORDEEL : %s\n", all_ok ? "ALLE CHECKS GESLAAGD (PASS)" : "FOUT GEVONDEN!");
+    printf("  Luister: zuivere toon, GEEN tik bij begin/einde, GEEN plop bij PLAY.\n");
+    printf("  Druk SW4 om de 440 Hz toon opnieuw af te spelen.\n");
+    printf("========================================================================\n\n");
+    return all_ok;
 }
 
 /* Live supervision: every 5 s re-reads POWER_STATE/faults over I2C. An I2C
- * failure (e.g. unplugged bus) forces PDN# LOW once and keeps running (A2.4). */
+ * failure (e.g. unplugged bus), a fault bit, FAULT# LOW or leaving PLAY shuts
+ * the amp down once and keeps running (A2.4: no reboot loop). */
 static void live_tick(BringupTaskContext_Owned *ctx) {
     EspInternalRuntime_Owned *rt = ctx->rt;
     PowerSenseReading pwr = {0};
@@ -307,7 +487,7 @@ static void live_tick(BringupTaskContext_Owned *ctx) {
     const int64_t now_s = esp_timer_get_time() / 1000000LL;
 
     if (!rt->amp.is_powered) {
-        printf("[B2a LIVE %4" PRId64 "s] VDD=%" PRIu32 " mV | TX=%" PRIu32 " RX=%" PRIu32
+        printf("[B2 LIVE %4" PRId64 "s] VDD=%" PRIu32 " mV | TX=%" PRIu32 " RX=%" PRIu32
                " err=%" PRIu32 " | AMP UIT (PDN# LAAG)\n",
                now_s, pwr.vdd_mv.mv, st.tx_blocks, st.rx_blocks, st.io_errors);
         return;
@@ -316,18 +496,23 @@ static void live_tick(BringupTaskContext_Owned *ctx) {
     Tas5805mRegSnapshot snap = {0};
     const AmpError err = Tas5805mAmp_read_snapshot(&rt->amp, &snap);
     if (err != AMP_OK) {
-        printf("[B2a LIVE %4" PRId64 "s] I2C-fout %d (NACKs: %" PRIu32 ")\n",
+        printf("[B2 LIVE %4" PRId64 "s] I2C-fout %d (NACKs: %" PRIu32 ")\n",
                now_s, (int)err, rt->amp.dev.nack_count);
         enter_safe_state(ctx, "I2C-bewaking faalde");
         return;
     }
-    printf("[B2a LIVE %4" PRId64 "s] VDD=%" PRIu32 " mV | TX=%" PRIu32 " RX=%" PRIu32
+    const bool fault_pin = Tas5805mAmp_fault_pin_asserted(&rt->amp);
+    const Tas5805mPowerState ps = Tas5805m_decode_power_state(snap.power_state);
+    printf("[B2 LIVE %4" PRId64 "s] VDD=%" PRIu32 " mV | TX=%" PRIu32 " RX=%" PRIu32
            " err=%" PRIu32 " | %s | FAULT 0x%02X/0x%02X/0x%02X | FAULT#=%s\n",
            now_s, pwr.vdd_mv.mv, st.tx_blocks, st.rx_blocks, st.io_errors,
-           Tas5805m_power_state_name(Tas5805m_decode_power_state(snap.power_state)),
+           Tas5805m_power_state_name(ps),
            (unsigned)snap.chan_fault.val, (unsigned)snap.global_fault1.val,
-           (unsigned)snap.global_fault2.val,
-           Tas5805mAmp_fault_pin_asserted(&rt->amp) ? "LAAG" : "hoog");
+           (unsigned)snap.global_fault2.val, fault_pin ? "LAAG" : "hoog");
+    if (rt->amp.is_playing &&
+        (Tas5805m_snapshot_has_fault(&snap) || fault_pin || ps != TAS5805M_POWER_PLAY)) {
+        enter_safe_state(ctx, "fault of state-verlies tijdens PLAY");
+    }
 }
 
 [[noreturn]] void BringupB2_run(BringupTaskContext_Owned *ctx) {
@@ -336,8 +521,16 @@ static void live_tick(BringupTaskContext_Owned *ctx) {
     assert(ctx->rt != NULL);
     assert(ctx->sram_audio != NULL);
 
+    ToneSynth_Owned synth;
+    ToneSynth_init(&synth);
+
     const B2aVerdict v = run_step_b2a(ctx);
-    print_verdict(v);
+    const bool b2a_ok = print_verdict(v);
+    if (b2a_ok) {
+        (void)run_step_b2b(ctx, &synth);
+    } else {
+        printf("  Stap B2b overgeslagen: eerst alle B2a-checks groen.\n\n");
+    }
 
     PttButtonState prev_btn = BoardSafeBoot_read_onboard_ptt(&ctx->rt->safe_boot, ctx->board);
     uint32_t tick_counter   = 0U;
@@ -346,10 +539,13 @@ static void live_tick(BringupTaskContext_Owned *ctx) {
     for (;;) {
         const PttButtonState cur_btn = BoardSafeBoot_read_onboard_ptt(&ctx->rt->safe_boot, ctx->board);
         if (cur_btn != prev_btn) {
-            printf("[%" PRId64 " ms] KNOP SW4: %s (chime volgt in Stap B2c)\n",
-                   esp_timer_get_time() / 1000LL,
+            printf("[%" PRId64 " ms] KNOP SW4: %s\n", esp_timer_get_time() / 1000LL,
                    (cur_btn == PTT_PRESSED) ? ">>> INGEDRUKT <<<" : "LOSGELATEN");
             prev_btn = cur_btn;
+            if (cur_btn == PTT_PRESSED && ctx->rt->amp.is_playing) {
+                printf("  440 Hz testtoon (1,0 s):\n");
+                print_tone_report(play_test_tone(ctx, &synth));
+            }
         }
 
         ++tick_counter;

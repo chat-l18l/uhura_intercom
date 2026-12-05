@@ -5,11 +5,15 @@
 #include "platform/esp32/tas5805m_regs.h"
 
 /* =========================================================================
- * TI TAS5805M Class-D Amplifier Driver (Louder-ESP32 H9) — Step B2a subset
+ * TI TAS5805M Class-D Amplifier Driver (Louder-ESP32 H9)
+ * Datasheet: docs/datasheets/ti_tas5805m_datasheet_slaseh5d.pdf (SLASEH5D)
  *
- * Step B2a only brings the amp from hardware power-down (PDN# LOW) into its
- * silent DEEP SLEEP state and reads it back over I2C. The output stage never
- * switches in B2a. Hi-Z -> volume -> Play follows in Step B2b.
+ * Step B2a: hardware power-down (PDN# LOW) -> silent DEEP SLEEP + readback.
+ * Step B2b: datasheet §7.5.3.1 start-up: Hi-Z with DSP on -> >= 5 ms ->
+ *           FAULTZ pin + volume (supply ceiling) -> FAULT_CLEAR -> PLAY.
+ *           No RESET_CTRL: the preceding PDN# pulse already reset the chip,
+ *           and RST_MOD would also clear the DSP coefficient RAM.
+ * Shutdown follows §7.5.3.2: Hi-Z -> >= 6 ms -> PDN# LOW.
  *
  * Required call order (enforced by asserts):
  *   AudioI2s_start()                   -> BCLK/LRCLK running with zeros
@@ -17,12 +21,16 @@
  *   Tas5805mAmp_release_power_down()   -> PDN# HIGH, waits >= 15 ms
  *   Tas5805mAmp_attach()               -> I2C device, Book 0/Page 0, DIE_ID read
  *   Tas5805mAmp_read_snapshot()        -> any time after attach
- * On any I2C failure the caller invokes Tas5805mAmp_force_power_down().
+ *   Tas5805mAmp_start_play()           -> Hi-Z -> volume -> PLAY (Step B2b)
+ * On any I2C failure the caller invokes Tas5805mAmp_shutdown().
  * ========================================================================= */
 
 enum {
     TAS5805M_PDN_SETTLE_MS = 15U, /* Datasheet t >= 5 ms after PDN# rise; 3x margin */
-    TAS5805M_I2C_TIMEOUT_MS = 20U
+    TAS5805M_I2C_TIMEOUT_MS = 20U,
+    TAS5805M_HIZ_SETTLE_MS  = 5U,  /* §7.5.3.1 step 5: >= 5 ms after Hi-Z + DSP enable */
+    TAS5805M_PLAY_SETTLE_MS = 10U, /* Time before POWER_STATE is verified */
+    TAS5805M_SHUTDOWN_MS    = 6U   /* §7.5.3.2: >= 6 ms in Hi-Z before PDN# LOW */
 };
 
 typedef enum {
@@ -31,7 +39,8 @@ typedef enum {
     AMP_ERR_GPIO,
     AMP_ERR_I2C_ATTACH,
     AMP_ERR_I2C_IO,
-    AMP_ERR_NOT_POWERED
+    AMP_ERR_NOT_POWERED,
+    AMP_ERR_STATE              /* Chip did not reach the requested power state */
 } AmpError;
 
 typedef struct {
@@ -44,6 +53,9 @@ typedef struct {
     GpioPin         pdn_pin;
     OptGpioPin      fault_pin;
     I2cRegVal       die_id;
+    VolumePercent   volume;      /* Effective (already clamped) volume */
+    VolumePercent   ceiling;     /* Supply-dependent maximum (USB-C: 25 %) */
+    bool            is_playing;
     bool            is_powered;  /* PDN# driven HIGH */
     bool            is_attached; /* I2C device registered and answered */
     bool            is_initialized;
@@ -65,7 +77,15 @@ NODISCARD AmpError Tas5805mAmp_read_snapshot(Tas5805mAmp_Owned *ctx, Tas5805mReg
 NODISCARD AmpError Tas5805mAmp_read_reg(Tas5805mAmp_Owned *ctx, Tas5805mReg reg, I2cRegVal *out);
 NODISCARD AmpError Tas5805mAmp_write_reg(Tas5805mAmp_Owned *ctx, Tas5805mReg reg, I2cRegVal val);
 
-/* Safe fallback (A2.4): PDN# LOW immediately. Never fails, never reboots. */
+/* Step B2b: Hi-Z (DSP on) -> wait -> FAULTZ pin -> volume -> FAULT_CLEAR -> PLAY,
+ * then verifies POWER_STATE == PLAY. Precondition: I2S clocks running, attached. */
+NODISCARD AmpError Tas5805mAmp_start_play(Tas5805mAmp_Owned *ctx, Tas5805mVolumeRequest volume);
+
+/* Graceful, pop-minimised stop: Hi-Z (best effort over I2C) -> 6 ms -> PDN# LOW.
+ * Also safe when I2C is broken (A2.4): PDN# always goes LOW. Never reboots. */
+void Tas5805mAmp_shutdown(Tas5805mAmp_Owned *ctx);
+
+/* Immediate fallback: PDN# LOW without touching I2C. Never fails, never reboots. */
 void Tas5805mAmp_force_power_down(Tas5805mAmp_Owned *ctx);
 
 /* AMP_FAULT# line (active-LOW). Returns false if the board has no fault pin. */

@@ -58,6 +58,8 @@ typedef enum {
 typedef struct {
     _Atomic uint32_t tx_blocks;          /* 20 ms blocks handed to TX DMA */
     _Atomic uint32_t tx_silence_blocks;  /* ...of which digital zeros (ring empty) */
+    _Atomic uint32_t audio_to_silence;   /* Audio block followed by a zero block: one per
+                                          * finished sound, MORE means a mid-sound underrun */
     _Atomic uint32_t rx_blocks;          /* 20 ms blocks read from RX DMA */
     _Atomic uint32_t io_errors;          /* Short/failed DMA read or write */
 } AudioI2sCounters;
@@ -65,6 +67,7 @@ typedef struct {
 typedef struct {
     uint32_t tx_blocks;
     uint32_t tx_silence_blocks;
+    uint32_t audio_to_silence;
     uint32_t rx_blocks;
     uint32_t io_errors;
 } AudioI2sStats;
@@ -81,6 +84,7 @@ typedef struct {
     void              *idf_rx_chan;   /* Opaque i2s_chan_handle_t (NULL if board has no DIN) */
     SpscPcmRing_Owned *playback_ring; /* Static-lifetime SRAM ring (see AudioI2sInitParams) */
     PcmFrame_Owned     play_frame;
+    bool               last_block_was_audio; /* Audio-task private */
     int32_t            tx_words[AUDIO_I2S_WORDS_PER_BLOCK];
     int32_t            rx_words[AUDIO_I2S_WORDS_PER_BLOCK];
     AudioI2sCounters   counters;
