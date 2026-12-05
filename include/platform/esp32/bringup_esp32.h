@@ -12,6 +12,7 @@
 #include "platform/esp32/audio_i2s_esp32.h"
 #include "platform/esp32/board_profile.h"
 #include "core/panel_input.h"
+#include "core/talk_arbiter.h"
 #include "platform/esp32/console_uart_esp32.h"
 #include "platform/esp32/expander_mcp23017_esp32.h"
 #include "platform/esp32/i2c_bus_esp32.h"
@@ -78,7 +79,8 @@ typedef struct {
     int16_t            window_mic_rms_max_db;
     uint16_t           window_agc_max_q8;     /* 256 = x1.0 (0 dB), 4096 = x16 (+24 dB) */
     int64_t            wifi_test_started_us;  /* [R] reconnect test, 0 = idle */
-    bool               care_answering;        /* SW4 answer to the Care caller in progress */
+    TalkArbiter_Owned  talk;                  /* B5c: who talks to whom (SW4 + panel) */
+    TargetPeerMask     sw4_targets;           /* SW4 targets chosen with [1]-[9] (all_call off) */
     bool               active;
 } B4Intercom_Owned;
 
@@ -87,9 +89,16 @@ typedef struct {
     Mcp23017_Owned   mcp;
     PanelInput_Owned input;
     LedStrip_Owned   strip;
-    LedFrame_Owned   frame;
+    LedFrame_Owned   frame;          /* Last frame written to the chain */
+    CurrentUa        budget;         /* Chain budget for the current supply (refreshed 1x/s) */
+    uint64_t         i2c_sum_us;     /* Button reads in the 5 s status window */
+    uint32_t         i2c_max_us;
+    uint32_t         i2c_reads;
     uint32_t         ticks;          /* Loop iterations, for the 1 s supervision */
     uint32_t         lost_events;    /* Times every held button was force-released */
+    bool             frame_valid;    /* frame is what the LEDs show now */
+    bool             led_error_reported;
+    bool             mic_led_error_reported;
     bool             panel_ok;       /* Expander configured and readable */
     bool             strip_ok;
     bool             live_test;      /* [e]: print button events, LEDs follow buttons */
@@ -204,6 +213,18 @@ void BringupB5_init(BringupTaskContext_Owned *ctx);
 void BringupB5_poll(BringupTaskContext_Owned *ctx);
 
 void BringupB5_print_menu(void);
+
+/* B5c, shared with the intercom loop: 1 s supervision + one debounced button
+ * sample. *out_lost is true when the expander could not be read (every held
+ * button is then reported as released). No panel: empty events. */
+NODISCARD PanelButtonEvents BringupB5_sample(BringupTaskContext_Owned *ctx, bool *out_lost);
+
+/* LEDs + red MIC-ON lamp; each is only written when it changes */
+void BringupB5_show(BringupTaskContext_Owned *ctx, PanelLedStatus status, bool mic_on);
+void BringupB5_dark(BringupTaskContext_Owned *ctx);
+
+/* One status line (5 s window): I2C timing, errors, recoveries, LED frames */
+void BringupB5_status(BringupTaskContext_Owned *ctx);
 
 /* Handles [e] (live panel test) and [E] (LED walk + current measurement) */
 NODISCARD bool BringupB5_handle_key(BringupTaskContext_Owned *ctx, ConsoleKey key);

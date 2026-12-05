@@ -70,7 +70,33 @@ int main(void) {
     }
     TEST_CHECK(NodeConfig_allow_listen_add(&cfg, (NodeId){ .val = 7U }) == NODE_CFG_ERR_FULL);
 
-    /* 6. Wipe zeroes everything, including the passphrase */
+    /* 6. Button bindings (Besluit 4): defaults unbound, one person per button */
+    NodeId got = { .val = 99U };
+    TEST_CHECK(cfg.channel_bound_mask == 0U);
+    TEST_CHECK(!NodeConfig_channel_node(&cfg, (PersonChannel){ .index = 0U }, &got) && got.val == 0U);
+    TEST_CHECK(NodeConfig_bind_channel(&cfg, (ChannelBindParams){
+        .channel = { .index = 0U }, .node = { .val = 0xAAU } }) == NODE_CFG_OK);
+    TEST_CHECK(NodeConfig_bind_channel(&cfg, (ChannelBindParams){
+        .channel = { .index = 4U }, .node = { .val = 0xBBU } }) == NODE_CFG_OK);
+    TEST_CHECK(NodeConfig_channel_node(&cfg, (PersonChannel){ .index = 4U }, &got) && got.val == 0xBBU);
+    TEST_CHECK(cfg.channel_bound_mask == 0x11U);
+    /* Same person on a second button: refused; re-binding the same button: allowed */
+    TEST_CHECK(NodeConfig_bind_channel(&cfg, (ChannelBindParams){
+        .channel = { .index = 1U }, .node = { .val = 0xAAU } }) == NODE_CFG_ERR_DUPLICATE);
+    TEST_CHECK(NodeConfig_bind_channel(&cfg, (ChannelBindParams){
+        .channel = { .index = 0U }, .node = { .val = 0xAAU } }) == NODE_CFG_OK);
+    TEST_CHECK(NodeConfig_bind_channel(&cfg, (ChannelBindParams){
+        .channel = { .index = 0U }, .node = { .val = 0xCCU } }) == NODE_CFG_OK);
+    TEST_CHECK(NodeConfig_channel_node(&cfg, (PersonChannel){ .index = 0U }, &got) && got.val == 0xCCU);
+    /* Range checks and unbind */
+    TEST_CHECK(NodeConfig_bind_channel(&cfg, (ChannelBindParams){
+        .channel = { .index = NODE_PERSON_CHANNELS_MAX }, .node = { .val = 1U } }) == NODE_CFG_ERR_BAD_CHANNEL);
+    TEST_CHECK(NodeConfig_unbind_channel(&cfg, (PersonChannel){ .index = 4U }) == NODE_CFG_OK);
+    TEST_CHECK(NodeConfig_unbind_channel(&cfg, (PersonChannel){ .index = 4U }) == NODE_CFG_ERR_NOT_FOUND);
+    TEST_CHECK(!NodeConfig_channel_node(&cfg, (PersonChannel){ .index = 4U }, &got));
+    TEST_CHECK(cfg.channel_bound_mask == 0x01U);
+
+    /* 7. Wipe zeroes everything, including the passphrase and the bindings */
     TEST_CHECK(NodeConfig_set_wifi(&cfg, (WifiCredentialsParams){
         .ssid = txt("Thuis"), .passphrase = txt("geheim123") }) == NODE_CFG_OK);
     NodeConfig_wipe(&cfg);

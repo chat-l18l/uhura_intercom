@@ -24,6 +24,10 @@ enum {
     CHIME_OPEN_TICKS        = 6U,     /* 6 * 20 ms = 120 ms pre-listen chime before mic opens */
     CHIME_OPEN_TOTAL        = 5760U,
     CHIME_CLOSE_TOTAL       = 3840U,  /* 80 ms gentle descending close tone */
+    CHIME_UNREACH_T1_SAMPLES = 4800U, /* 100 ms G4 ... */
+    CHIME_UNREACH_TOTAL     = 9600U,  /* ... then 100 ms C4: low "bonk", clearly not a call */
+    PHASE_STEP_C4_Q32       = 23410256U, /* ~261.6 Hz = 261.63 * 2^32 / 48000 */
+    PHASE_STEP_G4_Q32       = 35075566U, /* ~392.0 Hz */
     PHASE_STEP_C5_Q32       = 46841989U, /* ~523 Hz */
     PHASE_STEP_G5_Q32       = 70149874U, /* ~784 Hz */
     PHASE_STEP_C6_Q32       = 93683978U, /* ~1047 Hz */
@@ -34,7 +38,8 @@ static_assert(CHIME_CLOSE_TOTAL >= 2U * CHIME_FADE_SAMPLES,
               "Shortest chime must hold a full fade-in and fade-out");
 static_assert(CHIME_OPEN_TOTAL >= 2U * CHIME_FADE_SAMPLES &&
               CHIME_CALL_TOTAL >= 2U * CHIME_FADE_SAMPLES &&
-              CHIME_CARE_TOTAL >= 2U * CHIME_FADE_SAMPLES,
+              CHIME_CARE_TOTAL >= 2U * CHIME_FADE_SAMPLES &&
+              CHIME_UNREACH_TOTAL >= 2U * CHIME_FADE_SAMPLES,
               "Every chime must hold a full fade-in and fade-out");
 
 static void start_chime(DuplexGate_Owned *ctx, ChimePattern pattern, uint16_t total_samples) {
@@ -60,6 +65,10 @@ static uint32_t chime_step_for_progress(ChimePattern pat, uint16_t elapsed) {
     }
     if (pat == CHIME_PATTERN_LISTEN_OPEN) {
         return (elapsed < 2880U) ? (uint32_t)PHASE_STEP_C5_Q32 : (uint32_t)PHASE_STEP_G5_Q32;
+    }
+    if (pat == CHIME_PATTERN_UNREACHABLE) {
+        return (elapsed < (uint16_t)CHIME_UNREACH_T1_SAMPLES) ? (uint32_t)PHASE_STEP_G4_Q32
+                                                              : (uint32_t)PHASE_STEP_C4_Q32;
     }
     if (pat == CHIME_PATTERN_LISTEN_CLOSED) {
         return (elapsed < 1920U) ? (uint32_t)PHASE_STEP_G5_Q32 : (uint32_t)PHASE_STEP_C5_Q32;
@@ -199,6 +208,15 @@ void DuplexGate_trigger_incoming_chime(DuplexGate_Owned *ctx) {
 
     if (ctx->state == DUPLEX_STATE_LISTENING) {
         start_chime(ctx, CHIME_PATTERN_CALL_INCOMING, (uint16_t)CHIME_CALL_TOTAL);
+    }
+}
+
+void DuplexGate_trigger_unreachable_chime(DuplexGate_Owned *ctx) {
+    assert(ctx != NULL);
+    assert(ctx->is_initialized);
+
+    if (ctx->state == DUPLEX_STATE_LISTENING) {
+        start_chime(ctx, CHIME_PATTERN_UNREACHABLE, (uint16_t)CHIME_UNREACH_TOTAL);
     }
 }
 

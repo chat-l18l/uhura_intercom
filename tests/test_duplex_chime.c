@@ -80,7 +80,48 @@ int main(void) {
         TEST_CHECK(g_out[n] == 0);
     }
 
-    /* 5. Disabled chimes stay silent */
+    /* 5. B5c "unreachable" bonk: 200 ms, pop/click-free, never opens the microphone */
+    enum { UNREACH_SAMPLES = 9600U, UNREACH_FRAMES = 11U }; /* 220 ms > 200 ms */
+    static int16_t g_bonk[UNREACH_FRAMES * UHURA_SAMPLES_PER_FRAME];
+    DuplexGate_trigger_unreachable_chime(&gate);
+    TEST_CHECK(DuplexGate_is_chime_active(&gate));
+    for (uint32_t f = 0U; f < UNREACH_FRAMES; ++f) {
+        const bool tx = DuplexGate_process_frame(&gate, (DuplexAudioFrameParams){
+            .far_end_speaker_in = { .samples = silence, .frames = { .count = UHURA_SAMPLES_PER_FRAME } },
+            .near_end_mic_in    = { .samples = silence, .frames = { .count = UHURA_SAMPLES_PER_FRAME } },
+            .speaker_out        = { .samples = &g_bonk[f * UHURA_SAMPLES_PER_FRAME],
+                                    .frames  = { .count = UHURA_SAMPLES_PER_FRAME } },
+            .tx_mic_out         = { .samples = mic_out, .frames = { .count = UHURA_SAMPLES_PER_FRAME } }
+        });
+        TEST_CHECK(!tx);
+    }
+    TEST_CHECK(!DuplexGate_is_chime_active(&gate));
+    TEST_CHECK(g_bonk[0] == 0);
+    for (uint32_t n = 0U; n < FADE_SAMPLES; ++n) {
+        TEST_CHECK(abs32(g_bonk[n]) <= (CHIME_PEAK * (int32_t)n) / (int32_t)FADE_SAMPLES + 1);
+    }
+    TEST_CHECK(abs32(g_bonk[UNREACH_SAMPLES - 1U]) <= (CHIME_PEAK / (int32_t)FADE_SAMPLES) + 1);
+    int32_t bonk_peak = 0;
+    for (uint32_t n = 0U; n < UNREACH_SAMPLES; ++n) {
+        bonk_peak = (abs32(g_bonk[n]) > bonk_peak) ? abs32(g_bonk[n]) : bonk_peak;
+    }
+    TEST_CHECK(bonk_peak >= (CHIME_PEAK * 95) / 100 && bonk_peak <= CHIME_PEAK);
+    for (uint32_t n = UNREACH_SAMPLES; n < UNREACH_FRAMES * UHURA_SAMPLES_PER_FRAME; ++n) {
+        TEST_CHECK(g_bonk[n] == 0);
+    }
+    /* Low pitch: G4 then C4 -> far fewer zero crossings than the G5/C6 call chime */
+    uint32_t crossings = 0U;
+    for (uint32_t n = 1U; n < UNREACH_SAMPLES; ++n) {
+        crossings += ((g_bonk[n - 1U] < 0) != (g_bonk[n] < 0)) ? 1U : 0U;
+    }
+    TEST_CHECK(crossings > 2U * 60U && crossings < 2U * 70U); /* 39.2 + 26.2 periods ~= 131 */
+
+    /* Not while talking: the bonk only plays in LISTENING */
+    TEST_CHECK(DuplexGate_set_ptt(&gate, PTT_PRESSED) == PTT_TRANSITION_STARTED);
+    DuplexGate_trigger_unreachable_chime(&gate);
+    TEST_CHECK(!DuplexGate_is_chime_active(&gate));
+
+    /* 6. Disabled chimes stay silent */
     DuplexGate_init(&gate, (DuplexGateConfigParams){
         .hangover_frames = { .count = 2U },
         .chime_mode      = CHIME_DISABLED

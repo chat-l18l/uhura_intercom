@@ -56,6 +56,7 @@ add_library(uhura_proto_core STATIC
     src/core/panel_map.c
     src/core/panel_input.c
     src/core/panel_leds.c
+    src/core/talk_arbiter.c
 )
 target_include_directories(uhura_proto_core
     PUBLIC
@@ -271,4 +272,5 @@ if(UHURA_BUILD_TESTS)
     uhura_add_test(test_panel_map         tests/test_panel_map.c)
     uhura_add_test(test_panel_input       tests/test_panel_input.c)
     uhura_add_test(test_panel_leds        tests/test_panel_leds.c)
+    uhura_add_test(test_talk_arbiter      tests/test_talk_arbiter.c)
 endif()

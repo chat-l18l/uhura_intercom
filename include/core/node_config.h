@@ -21,13 +21,15 @@ enum {
     WIFI_SSID_MAX_CHARS    = 32U,  /* IEEE 802.11 SSID: 1..32 bytes */
     WIFI_PASS_MIN_CHARS    = 8U,   /* WPA2-PSK passphrase: 8..63 printable ASCII */
     WIFI_PASS_MAX_CHARS    = 63U,
-    NODE_ALLOW_LISTEN_MAX  = UHURA_MAX_PEERS
+    NODE_ALLOW_LISTEN_MAX  = UHURA_MAX_PEERS,
+    NODE_PERSON_CHANNELS_MAX = 14U /* = UHURA_PANEL_MAX_CHANNELS (static_assert in node_config.c) */
 };
 
 typedef struct { char text[NODE_NAME_MAX_CHARS + 1U];  } StationName;
 typedef struct { char text[NODE_KRING_MAX_CHARS + 1U]; } KringName;
 typedef struct { char text[WIFI_SSID_MAX_CHARS + 1U];  } WifiSsid;
 typedef struct { char text[WIFI_PASS_MAX_CHARS + 1U];  } WifiPassphrase;
+typedef struct { uint8_t index; } PersonChannel; /* 0-based panel person channel (button n -> person) */
 
 typedef enum {
     NODE_CFG_OK = 0,
@@ -37,7 +39,8 @@ typedef enum {
     NODE_CFG_ERR_BAD_CHAR,
     NODE_CFG_ERR_DUPLICATE,
     NODE_CFG_ERR_FULL,
-    NODE_CFG_ERR_NOT_FOUND
+    NODE_CFG_ERR_NOT_FOUND,
+    NODE_CFG_ERR_BAD_CHANNEL
 } NodeConfigError;
 
 typedef struct {
@@ -49,6 +52,10 @@ typedef struct {
     bool           has_wifi;
     NodeId         allow_listen[NODE_ALLOW_LISTEN_MAX];
     uint8_t        allow_count;
+    /* Besluit 4: each person button is bound locally to one NodeId, so a
+     * button never changes person when the discovery order changes. */
+    NodeId         channel_node[NODE_PERSON_CHANNELS_MAX];
+    uint16_t       channel_bound_mask; /* Bit n = channel n is bound */
     bool           is_initialized;
 } NodeConfig_Owned;
 
@@ -73,6 +80,17 @@ NODISCARD NodeConfigError NodeConfig_set_wifi(NodeConfig_Owned *cfg, WifiCredent
 NODISCARD NodeConfigError NodeConfig_allow_listen_add(NodeConfig_Owned *cfg, NodeId node);
 NODISCARD NodeConfigError NodeConfig_allow_listen_remove(NodeConfig_Owned *cfg, NodeId node);
 NODISCARD bool NodeConfig_allows_listen(const NodeConfig_Owned *cfg, NodeId node);
+
+typedef struct {
+    PersonChannel channel;
+    NodeId        node;
+} ChannelBindParams;
+
+/* Binds (or re-binds) a person channel; one NodeId may sit on one channel only */
+NODISCARD NodeConfigError NodeConfig_bind_channel(NodeConfig_Owned *cfg, ChannelBindParams params);
+NODISCARD NodeConfigError NodeConfig_unbind_channel(NodeConfig_Owned *cfg, PersonChannel channel);
+/* Returns false when the channel is not bound (out stays zero) */
+NODISCARD bool NodeConfig_channel_node(const NodeConfig_Owned *cfg, PersonChannel channel, NodeId *out);
 
 /* Zeroes the whole struct (incl. passphrase) */
 void NodeConfig_wipe(NodeConfig_Owned *cfg);

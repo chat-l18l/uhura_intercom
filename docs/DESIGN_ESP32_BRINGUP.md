@@ -1,6 +1,6 @@
 # Ontwerp: Multi-Board ESP32 Architectuur & Stapsgewijze Hardware Bring-up (`Fase 2b`)
 
-> **Actuele Status (2026-12-05 — B2 ✅, B3 ✅, B4 ✅ (identiteit, Wi-Fi, live intercom, welzijnsoproep A4.4); B5a ✅ (core knoppenpaneel + WS2812-LEDs), B5b gebouwd en zonder paneel getest; hardwaretest A5.1–A5.4 volgt na het solderen):**
+> **Actuele Status (2026-12-05 — B2 ✅, B3 ✅, B4 ✅ (identiteit, Wi-Fi, live intercom, welzijnsoproep A4.4); B5a ✅ (core knoppenpaneel + WS2812-LEDs), B5b + B5c gebouwd en zonder paneel getest; hardwaretests A5.0–A5.10 volgen (wifi + gesoldeerd paneel)):**
 > - **Voltooid (`Stap B1 ✅`):** Multi-board ESP-IDF v6.1 architectuur (`firmware/esp32/` + `src/platform/esp32/`), zero-VLA/zero-`malloc` Fixed-Point `Opus 1.5.2` + *Monocypher* integratie, `VDD_ADC` (`GPIO36`) USB-C voedingsbewaking en real-time `20 ms` benchmark zijn **op het fysieke Sonocotta Louder-ESP32 H9 board (`COM8`) geflasht en 100% geslaagd** (`RX: 3,48 ms / 17,3%`, `TX: 11,96 ms / 59,7%`, `203 KB` vrije DMA-SRAM, `3,38 MB` vrije PSRAM).
 > - **Stap B2a ✅ (2026-12-05):** I²S0 full-duplex klok (APLL, `auto_clear`) loopt vóór `PDN#`, `TAS5805M` gevonden op **`0x2D`**, `DIE_ID = 0x00`, reset-defaults bevestigd, `DEEP SLEEP`, nul faults, en **bewezen dat `GPIO33` (`PDN#`) de chip echt uitschakelt**. Zie [Stap B2a resultaten](#stap-b2a--resultaten-op-hardware-2026-12-05).
 > - **Stap B2b ✅ (2026-12-05):** datasheet-conforme start (§7.5.3.1: Hi-Z → 5 ms → FAULTZ-pin → volume → `FAULT_CLEAR` → Play), `POWER_STATE = PLAY`, `FS_MON` 48 kHz, BCLK-ratio 64, `DIG_VOL 0x60` (−24 dB USB-C-plafond), 0 faults, eerste `440 Hz`-toon als 50/50 blokken zonder onderbreking. Zie [Stap B2b resultaten](#stap-b2b--resultaten-op-hardware-2026-12-05).
@@ -711,6 +711,49 @@ Waarom rood apart: het privacylampje mag nooit liegen. Een WS2812-keten is serie
 - **A5.2:** de lampentest bij het opstarten is zichtbaar; `[E]` doorloopt de LEDs in de juiste volgorde en kleur (GRB klopt).
 - **A5.3:** de expander loskoppelen tijdens `[e]`, terwijl een knop is ingedrukt: binnen 20 ms `ALLE ingedrukte knoppen losgelaten`. Opnieuw aansluiten: binnen 1 s `opnieuw ingesteld`.
 - **A5.4:** `[E]`: de stroom per kleur meten en in `led_current` zetten.
+
+#### Stap B5c — Ontwerp (goedgekeurd 2026-12-05) en uitvoering
+**Vier besluiten** (allemaal volgens advies):
+- **A:** de knop van iemand die offline of niet gekoppeld is, geeft een **bonk** en de microfoon blijft dicht.
+- **B:** een kapotte rode LED of een ontbrekend paneel blokkeert het welzijnsvenster **niet**. Ma kunnen horen in nood gaat voor; de fout wordt gelogd.
+- **C:** knop → persoon is een **expliciete, lokale koppeling in NVS** (besluit 4), nooit de ontdekvolgorde.
+- **D:** bij twee knoppen tegelijk **wint de eerste**.
+
+**core/ (puur, host-getest):**
+- `talk_arbiter.h`: één beslisser voor SW4 en alle paneelknoppen.
+  - Uitkomst `START` (doelen, eventueel "venster afbreken"), `STOP`, `REJECT_UNREACHABLE` of `IGNORED_BUSY`.
+  - Elke knop tijdens een welzijnsvenster antwoordt **alleen de beller**, ook de knop van een persoon die offline is.
+  - Paneel kwijt tijdens spreken stopt alleen een gesprek dat door het paneel is gestart, nooit SW4.
+  - Vervangt de losse vlaggen `care_answering` en de All-Call-herstelcode uit B4c. SW4 kiest bij elke druk opnieuw "iedereen" (of de `[1]`–`[9]`-selectie, die nu apart in `sw4_targets` staat, zodat een antwoord aan een beller die selectie niet overschrijft).
+- `duplex_gate`: `CHIME_PATTERN_UNREACHABLE`: 200 ms, G4 (392 Hz) → C4 (261,6 Hz), laag en duidelijk geen oproep.
+  - Met fades van 5 ms, alleen in de stand LISTENING, en de microfoon gaat nooit open.
+- `node_config`: `channel_node[14]` + `channel_bound_mask`, met `NodeConfig_bind_channel()`. Eén persoon kan maar op één knop staan.
+
+**Platform:**
+- **NVS:** de sleutels `btn_mask` (u16) en `btn_nodes` (blob van 14 × 8 B). Bestaande kastjes zonder deze sleutels krijgen "niets gekoppeld"; een fabrieksreset wist ze mee (invariant #7).
+- **Menu `[b]`** (alleen met de intercom gestopt, invariant #3): `3 2250-4DF2-BCA4-B047` koppelt knop 3, `3 -` maakt hem los. `[i]` toont de koppelingen.
+- **Intercomlus:** `handle_sw4` → `handle_panel`. Eerst de losgelaten knoppen, dan de ingedrukte, zodat wisselen in één meting werkt. Daarna `tick`, en daarna `update_panel_leds` **vóór** `drain_tx`, zodat het rode lampje brandt voordat het eerste pakket van die frame vertrekt.
+- **LEDs:** groen = online, geel = nu hoorbaar (`IntercomCore_audible_talkers`), blauw = wifi verbonden + multicast aangemeld, rood = `TRANSMITTING`/`AUTO_REPLY_TX`.
+  - De keten wordt alleen geschreven bij een ander frame, de rode LED alleen bij een andere stand.
+  - Het budget wordt elke seconde ververst (USB ↔ DC), niet elke frame (dat zou een ADC-meting per frame zijn).
+  - Bij het stoppen van de intercom gaat alles uit.
+- **Statusregel** (elke 5 s): `paneel: OK | I2C lezen gem/piek us | leesfouten | herstel | fail-safe | LED-frames (fout)`.
+
+**Tests:**
+- `test_talk_arbiter`: de eerste knop wint, weigeren als iemand niet gekoppeld of offline is, het welzijnsvenster met elke knop, SW4-selectie, fail-safe, en onderscheid tussen knoppen.
+- `test_duplex_chime`: de bonk zonder plop of tik, laag (≈131 nuldoorgangen), en niet tijdens spreken.
+- `test_node_config`: koppelen, dubbele persoon, opnieuw koppelen, losmaken, bereik, en wipe.
+- Resultaat: Linux **23/23** (ook in Debug met asserts aan), Windows **23/23**, ESP32-build zonder waarschuwingen.
+
+**Op het board (zonder paneel, 2026-12-05):**
+- De intercom start vanzelf; de statusregel toont `paneel: niet aangesloten | LEDs: actief (0 fouten)`.
+- `[b]` `1 2250-4DF2-BCA4-B047` → `Knop 1 -> 2250-4DF2-BCA4-B047`. Na `[T]` (herstart van de intercom) en `[i]` is de koppeling er nog.
+- **Wifi niet getest:** "Cleanfield Wifi" was niet in de lucht. De scan zag 7 andere netwerken (sterkste −59 dBm), dus de radio werkt; het ligt aan het netwerk, niet aan B5.
+  - Daardoor nog niet getest: het blauwe netwerklampje, en SW4 via de beslisser met echte posten.
+
+**Nog te doen op hardware:**
+- **A5.0** (kan zonder paneel): met wifi en `uhura.exe` een SW4-gesprek plus een welzijnsoproep met antwoord via SW4. Dat is de regressietest van de beslisser.
+- **A5.5–A5.10** na het solderen, zie het ontwerp: spreken per persoon, groen/geel/rood, welzijnsvenster via een paneelknop, paneel los tijdens spreken, en de bonk.
 
 
 ---

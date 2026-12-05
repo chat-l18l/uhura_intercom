@@ -244,9 +244,177 @@ static void send_beacons(BringupTaskContext_Owned *ctx) {
 
 /* ---- public ------------------------------------------------------------- */
 
+/* ---- B5c: talk arbiter (SW4 + panel) and panel LEDs ------------------- */
+
+static void print_talk_source(TalkButtonId b) {
+    if (b.source == TALK_BUTTON_SW4) {
+        printf("SW4");
+    } else {
+        printf("knop %u", (unsigned)(b.panel_button.index + 1U));
+    }
+}
+
+/* Person channel -> station via the LOCAL binding (Besluit 4); id 0 = none */
+NODISCARD static StationId resolve_channel(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core, uint8_t ch) {
+    NodeId node = {0};
+    if (!NodeConfig_channel_node(&ctx->rt->identity.config, (PersonChannel){ .index = ch }, &node)) {
+        return (StationId){ .id = 0U };
+    }
+    StationId st = { .id = 0U };
+    if (IntercomCore_find_peer_by_node_id(core, node, &st) != CORE_OK) {
+        return (StationId){ .id = 0U }; /* Bound, but not discovered since boot */
+    }
+    return st;
+}
+
+static void apply_talk(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core, TalkButtonId b,
+                       TalkAction act, bool was_answering) {
+    (void)ctx;
+    switch (act.kind) {
+        case TALK_ACTION_START: {
+            if (act.abort_care_window) {
+                const StationId caller = core->authorized_listener;
+                IntercomCore_abort_care_listen(core);
+                printf("[B4 CARE] ");
+                print_talk_source(b);
+                printf(": luistervenster afgebroken, antwoord gaat ALLEEN naar #%u\n", (unsigned)caller.id);
+            }
+            IntercomCore_set_targets(core, act.targets);
+            IntercomCore_set_ptt_command(core, (PttCommandParams){ .button = PTT_PRESSED,
+                                                                   .call_kind = CALL_KIND_NORMAL_PTT });
+            printf("[B4 PTT] >>> SPREKEN (");
+            print_talk_source(b);
+            printf(") -> doel: ");
+            print_targets(act.targets.bits == TargetPeerMask_all().bits, IntercomCore_selected_targets(core));
+            printf("\n");
+            return;
+        }
+        case TALK_ACTION_STOP:
+            IntercomCore_set_ptt_command(core, (PttCommandParams){ .button = PTT_RELEASED,
+                                                                   .call_kind = CALL_KIND_NORMAL_PTT });
+            printf("[B4 PTT] luisteren (");
+            print_talk_source(b);
+            printf(" los)%s\n", was_answering ? " -> antwoord aan beller klaar, volgende druk weer normaal" : "");
+            return;
+        case TALK_ACTION_REJECT_UNREACHABLE:
+            DuplexGate_trigger_unreachable_chime(&core->duplex_gate);
+            printf("[B5 KNOP] ");
+            print_talk_source(b);
+            printf(": niet bereikbaar (%s) -> bonk, microfoon blijft dicht\n", TalkRejectReason_name(act.reject));
+            return;
+        case TALK_ACTION_IGNORED_BUSY:
+            printf("[B5 KNOP] ");
+            print_talk_source(b);
+            printf(" genegeerd: er wordt al gesproken (eerste knop wint)\n");
+            return;
+        case TALK_ACTION_NONE:
+        default:
+            return;
+    }
+}
+
+static void talk_release(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core, TalkButtonId b) {
+    B4Intercom_Owned *ic = &ctx->rt->intercom;
+    const bool was_answering = TalkArbiter_is_answering_caller(&ic->talk);
+    apply_talk(ctx, core, b, TalkArbiter_on_release(&ic->talk, b), was_answering);
+}
+
+NODISCARD static TalkCareState care_state(const IntercomCore_Owned *core) {
+    return (TalkCareState){
+        .window_open = (DuplexGate_state(&core->duplex_gate) == DUPLEX_STATE_AUTO_REPLY_TX),
+        .caller      = core->authorized_listener
+    };
+}
+
+static void handle_sw4(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core) {
+    B4Intercom_Owned *ic = &ctx->rt->intercom;
+    const PttButtonState btn = BoardSafeBoot_read_onboard_ptt(&ctx->rt->safe_boot, ctx->board);
+    if (btn == ic->ptt) {
+        return;
+    }
+    ic->ptt = btn;
+    const TalkButtonId sw4 = { .source = TALK_BUTTON_SW4 };
+    if (btn == PTT_PRESSED) {
+        /* All-Call is re-applied per press: the core masks with the peers known NOW */
+        const TalkPressParams press = { .button = sw4, .kind = TALK_TO_TARGETS,
+                                        .targets = ic->all_call ? TargetPeerMask_all() : ic->sw4_targets };
+        apply_talk(ctx, core, sw4, TalkArbiter_on_press(&ic->talk, press, care_state(core)), false);
+    } else {
+        talk_release(ctx, core, sw4);
+    }
+}
+
+static void handle_panel(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core, MonotonicTimeUs now) {
+    B4Intercom_Owned *ic = &ctx->rt->intercom;
+    bool lost = false;
+    const PanelButtonEvents ev = BringupB5_sample(ctx, &lost);
+    if (lost) {
+        const TalkAction act = TalkArbiter_on_panel_lost(&ic->talk);
+        if (act.kind == TALK_ACTION_STOP) {
+            printf("[B5 PANEEL] paneel kwijt tijdens spreken: microfoon dicht (fail-safe)\n");
+            IntercomCore_set_ptt_command(core, (PttCommandParams){ .button = PTT_RELEASED,
+                                                                   .call_kind = CALL_KIND_NORMAL_PTT });
+        }
+        return;
+    }
+    const PanelPinMap *map = ctx->board->panel_map;
+    if ((map == NULL) || ((ev.pressed.bits | ev.released.bits) == 0U)) {
+        return;
+    }
+    /* Releases first, so switching buttons within one sample works */
+    for (uint8_t i = 0U; i < map->button_count; ++i) {
+        if (PanelButtonMask_contains(ev.released, (PanelButtonIndex){ .index = i })) {
+            talk_release(ctx, core, (TalkButtonId){ .source = TALK_BUTTON_PANEL, .panel_button = { .index = i } });
+        }
+    }
+    for (uint8_t i = 0U; i < map->button_count; ++i) {
+        if (!PanelButtonMask_contains(ev.pressed, (PanelButtonIndex){ .index = i })) {
+            continue;
+        }
+        const TalkButtonId id = { .source = TALK_BUTTON_PANEL, .panel_button = { .index = i } };
+        const PanelButtonDef *def = &map->buttons[i];
+        TalkPressParams press = { .button = id, .kind = TALK_TO_TARGETS, .targets = TargetPeerMask_all() };
+        if (def->role == PANEL_BUTTON_ROLE_PERSON) {
+            const StationId st = resolve_channel(ctx, core, def->person_channel);
+            press = (TalkPressParams){
+                .button = id, .kind = TALK_TO_PERSON, .person = st,
+                .person_online = StationId_is_valid(st) && IntercomCore_is_peer_online(core, st, now)
+            };
+        }
+        apply_talk(ctx, core, id, TalkArbiter_on_press(&ic->talk, press, care_state(core)), false);
+    }
+}
+
+/* LEDs follow the intercom: green = online, yellow = audible now, blue = network,
+ * red = microphone open (TRANSMITTING or AUTO_REPLY_TX). Called after the tick,
+ * before the packets of this frame are sent. */
+static void update_panel_leds(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core,
+                              MonotonicTimeUs now, WifiStatus link) {
+    B4Intercom_Owned *ic = &ctx->rt->intercom;
+    const TargetPeerMask heard = IntercomCore_audible_talkers(core);
+    PanelLedStatus st = {0};
+    for (uint8_t ch = 0U; ch < (uint8_t)NODE_PERSON_CHANNELS_MAX; ++ch) {
+        const StationId station = resolve_channel(ctx, core, ch);
+        if (!StationId_is_valid(station)) {
+            continue;
+        }
+        if (IntercomCore_is_peer_online(core, station, now)) {
+            st.online.bits = (uint16_t)(st.online.bits | (1U << ch));
+        }
+        if (TargetPeerMask_contains(heard, station)) {
+            st.talking.bits = (uint16_t)(st.talking.bits | (1U << ch));
+        }
+    }
+    st.network_up = (link.state == WIFI_STATE_CONNECTED) && (ic->net.joined_ip.addr_be != 0U);
+    const DuplexState d = DuplexGate_state(&core->duplex_gate);
+    BringupB5_show(ctx, st, (d == DUPLEX_STATE_TRANSMITTING) || (d == DUPLEX_STATE_AUTO_REPLY_TX));
+}
+
 void BringupB4_intercom_print_menu(void) {
     printf("=== STAP B4b INTERCOM ACTIEF ===============================================\n");
     printf("  SW4 ingedrukt houden = spreken naar het doel (standaard ALLEN)\n");
+    printf("  Paneel: persoonknop = alleen die persoon ([b] koppelen), iedereen-knop = ALLEN;\n");
+    printf("          elke knop tijdens een luistervenster = alleen de beller antwoorden\n");
     printf("  [0] iedereen   [1]-[9] post aan/uit als doel   [p] posten   [+]/[-] volume\n");
     printf("  [x] luistervenster afbreken   [i] info   [F] fabrieksreset   [t] intercom stoppen\n");
     printf("  Tests: [R] Wi-Fi verbreken+herstel meten   [N] NVS-write tijdens audio meten\n");
@@ -294,13 +462,14 @@ NODISCARD bool BringupB4_intercom_start(BringupTaskContext_Owned *ctx) {
     /* IntercomCore masks targets with the peers it knows; All-Call is therefore a
      * mode of this adapter, re-applied at every PTT press (like Windows' [0]). */
     ic->all_call = true;
+    ic->sw4_targets = TargetPeerMask_none();
+    TalkArbiter_init(&ic->talk);
     ic->window_rx_base     = NetUdp_stats(&ic->net).audio_rx;
     ic->window_spk_peak_db = -(int16_t)PCM_METER_FLOOR_DB;
     ic->window_heard       = 0U;
     ic->last_duplex        = DUPLEX_STATE_LISTENING;
     ic->care_listener      = (StationId){ .id = 0U };
     ic->wifi_test_started_us = 0;
-    ic->care_answering       = false;
     reset_care_window(ic);
 
     const NodeConfig_Owned *cfg = &rt->identity.config;
@@ -368,6 +537,7 @@ void BringupB4_intercom_stop(BringupTaskContext_Owned *ctx) {
     IntercomCore_wipe(&ctx->psram_app->primary_core); /* Session keys */
     KringKeyring_wipe(&ic->keyring);
     ic->active = false;
+    BringupB5_dark(ctx);
     printf("[B4b] Intercom gestopt (geen bakens meer). Testmenu weer actief; [T] = opnieuw starten.\n");
 }
 
@@ -398,32 +568,9 @@ void BringupB4_intercom_iteration(BringupTaskContext_Owned *ctx) {
     handle_discovery(ctx, core, now);
     handle_audio_rx(ctx, core, now);
 
-    const PttButtonState btn = BoardSafeBoot_read_onboard_ptt(&ctx->rt->safe_boot, ctx->board);
-    if (btn != ic->ptt) {
-        ic->ptt = btn;
-        if (btn == PTT_PRESSED && DuplexGate_state(&core->duplex_gate) == DUPLEX_STATE_AUTO_REPLY_TX) {
-            /* Resident presses SW4 during the window: end it and answer ONLY the caller */
-            const StationId caller = core->authorized_listener;
-            IntercomCore_abort_care_listen(core);
-            IntercomCore_set_targets(core, TargetPeerMask_from_station(caller));
-            ic->all_call       = false;
-            ic->care_answering = true; /* Restore All-Call when SW4 is released */
-            printf("[B4 CARE] SW4: luistervenster afgebroken, antwoord gaat ALLEEN naar #%u\n",
-                   (unsigned)caller.id);
-        } else if (btn == PTT_PRESSED && ic->all_call) {
-            IntercomCore_set_targets(core, TargetPeerMask_all()); /* Everyone known right now */
-        }
-        IntercomCore_set_ptt_command(core, (PttCommandParams){ .button = btn, .call_kind = CALL_KIND_NORMAL_PTT });
-        printf("[B4 PTT] %s -> doel: ", (btn == PTT_PRESSED) ? ">>> SPREKEN" : "luisteren");
-        print_targets(ic->all_call, IntercomCore_selected_targets(core));
-        printf("\n");
-        if (btn == PTT_RELEASED && ic->care_answering) {
-            /* The answer to the Care caller is done: the next press is All-Call again */
-            ic->care_answering = false;
-            ic->all_call       = true;
-            printf("[B4 CARE] antwoord klaar: doel terug naar ALLEN (All-Call)\n");
-        }
-    }
+    /* B5c: SW4 and the panel go through one arbiter (first button wins) */
+    handle_sw4(ctx, core);
+    handle_panel(ctx, core, now);
 
     /* B4c: microphone level after the board pre-gain, before the core's AGC */
     const PcmLevels mic_lv = PcmMeter_measure(PcmFrame_loan(&mic));
@@ -441,6 +588,7 @@ void BringupB4_intercom_iteration(BringupTaskContext_Owned *ctx) {
     ic->window_spk_peak_db = (spk_peak.db > ic->window_spk_peak_db) ? spk_peak.db : ic->window_spk_peak_db;
     ic->window_heard = (uint16_t)(ic->window_heard | IntercomCore_audible_talkers(core).bits);
     push_speaker(ctx, &spk);
+    update_panel_leds(ctx, core, now, link); /* Red lamp on before this frame's packets leave */
     drain_tx(ctx, core);
 
     if (ic->last_beacon_us == 0 || (t0 - ic->last_beacon_us) >= (int64_t)UHURA_LAN_BEACON_INTERVAL_US) {
@@ -499,6 +647,7 @@ void BringupB4_intercom_status(BringupTaskContext_Owned *ctx) {
                (unsigned)ic->care_listener.id);
     }
     printf("\n");
+    BringupB5_status(ctx);
     reset_care_window(ic);
     ic->window_rx_base     = ns.audio_rx;
     ic->window_spk_peak_db = -(int16_t)PCM_METER_FLOOR_DB;
@@ -511,8 +660,8 @@ void BringupB4_intercom_status(BringupTaskContext_Owned *ctx) {
 static void print_peers(BringupTaskContext_Owned *ctx) {
     IntercomCore_Owned *core = &ctx->psram_app->primary_core;
     const MonotonicTimeUs now = now_us();
-    const TargetPeerMask targets = IntercomCore_selected_targets(core);
-    printf("\n[p] Posten (doel: ");
+    const TargetPeerMask targets = ctx->rt->intercom.sw4_targets;
+    printf("\n[p] Posten (SW4-doel: ");
     print_targets(ctx->rt->intercom.all_call, targets);
     printf(")\n");
     uint32_t n = 0U;
@@ -542,11 +691,12 @@ void BringupB4_intercom_handle_key(BringupTaskContext_Owned *ctx, B4Network_Owne
     if (key.ch >= '1' && key.ch <= '9') {
         const StationId st = { .id = (uint8_t)(key.ch - '0') };
         B4Intercom_Owned *ic = &ctx->rt->intercom;
-        const TargetPeerMask base = ic->all_call ? TargetPeerMask_none() : IntercomCore_selected_targets(core);
+        const TargetPeerMask base = ic->all_call ? TargetPeerMask_none() : ic->sw4_targets;
         ic->all_call = false;
         IntercomCore_set_targets(core, TargetPeerMask_contains(base, st)
                                            ? TargetPeerMask_without_station(base, st)
                                            : TargetPeerMask_with_station(base, st));
+        ic->sw4_targets = IntercomCore_selected_targets(core); /* Masked to known peers */
         printf("  Doel: ");
         print_targets(false, IntercomCore_selected_targets(core));
         if (IntercomCore_selected_targets(core).bits == 0U) {

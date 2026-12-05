@@ -1,4 +1,5 @@
 #include "core/node_config.h"
+#include "core/panel_leds.h"
 
 #include "monocypher.h"
 
@@ -172,6 +173,51 @@ NODISCARD const char *NodeConfig_error_text(NodeConfigError err) {
         case NODE_CFG_ERR_DUPLICATE: return "bestaat al";
         case NODE_CFG_ERR_FULL:      return "lijst vol";
         case NODE_CFG_ERR_NOT_FOUND: return "niet gevonden";
+        case NODE_CFG_ERR_BAD_CHANNEL: return "ongeldig knopnummer";
         default:                     return "?";
     }
+}
+
+static_assert((uint32_t)NODE_PERSON_CHANNELS_MAX == (uint32_t)UHURA_PANEL_MAX_CHANNELS,
+              "One binding slot per possible panel person channel");
+static_assert(NODE_PERSON_CHANNELS_MAX <= 16U, "channel_bound_mask holds 16 bits");
+
+NODISCARD NodeConfigError NodeConfig_bind_channel(NodeConfig_Owned *cfg, ChannelBindParams params) {
+    assert(cfg != NULL);
+    if (params.channel.index >= NODE_PERSON_CHANNELS_MAX) {
+        return NODE_CFG_ERR_BAD_CHANNEL;
+    }
+    for (uint8_t i = 0U; i < NODE_PERSON_CHANNELS_MAX; ++i) {
+        const bool bound = (cfg->channel_bound_mask & (1U << i)) != 0U;
+        if (bound && (i != params.channel.index) && (cfg->channel_node[i].val == params.node.val)) {
+            return NODE_CFG_ERR_DUPLICATE; /* Same person on two buttons: confusing for the resident */
+        }
+    }
+    cfg->channel_node[params.channel.index] = params.node;
+    cfg->channel_bound_mask = (uint16_t)(cfg->channel_bound_mask | (1U << params.channel.index));
+    return NODE_CFG_OK;
+}
+
+NODISCARD NodeConfigError NodeConfig_unbind_channel(NodeConfig_Owned *cfg, PersonChannel channel) {
+    assert(cfg != NULL);
+    if (channel.index >= NODE_PERSON_CHANNELS_MAX) {
+        return NODE_CFG_ERR_BAD_CHANNEL;
+    }
+    if ((cfg->channel_bound_mask & (1U << channel.index)) == 0U) {
+        return NODE_CFG_ERR_NOT_FOUND;
+    }
+    cfg->channel_node[channel.index] = (NodeId){0};
+    cfg->channel_bound_mask = (uint16_t)(cfg->channel_bound_mask & (uint16_t)~(1U << channel.index));
+    return NODE_CFG_OK;
+}
+
+NODISCARD bool NodeConfig_channel_node(const NodeConfig_Owned *cfg, PersonChannel channel, NodeId *out) {
+    assert(cfg != NULL);
+    assert(out != NULL);
+    *out = (NodeId){0};
+    if ((channel.index >= NODE_PERSON_CHANNELS_MAX) || ((cfg->channel_bound_mask & (1U << channel.index)) == 0U)) {
+        return false;
+    }
+    *out = cfg->channel_node[channel.index];
+    return true;
 }

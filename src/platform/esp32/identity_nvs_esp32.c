@@ -83,6 +83,20 @@ static void load_config(nvs_handle_t h, IdentityNvs_Owned *ctx) {
             (void)NodeConfig_allow_listen_add(&ctx->config, allow[i]);
         }
     }
+
+    /* B5c button bindings (absent on older boxes = every button unbound) */
+    uint16_t btn_mask = 0U;
+    NodeId   btn_nodes[NODE_PERSON_CHANNELS_MAX];
+    size_t   btn_len = sizeof(btn_nodes);
+    if ((nvs_get_u16(h, "btn_mask", &btn_mask) == ESP_OK) &&
+        (nvs_get_blob(h, "btn_nodes", btn_nodes, &btn_len) == ESP_OK) && (btn_len == sizeof(btn_nodes))) {
+        for (uint8_t i = 0U; i < NODE_PERSON_CHANNELS_MAX; ++i) {
+            if ((btn_mask & (1U << i)) != 0U) {
+                (void)NodeConfig_bind_channel(&ctx->config, (ChannelBindParams){
+                    .channel = { .index = i }, .node = btn_nodes[i] });
+            }
+        }
+    }
 }
 
 NODISCARD static esp_err_t write_config(nvs_handle_t h, const NodeConfig_Owned *cfg) {
@@ -110,6 +124,21 @@ NODISCARD static esp_err_t write_config(nvs_handle_t h, const NodeConfig_Owned *
         } else {
             const esp_err_t e = nvs_erase_key(h, "allow");
             err = (e == ESP_ERR_NVS_NOT_FOUND) ? ESP_OK : e;
+        }
+    }
+    if (err == ESP_OK) {
+        if (cfg->channel_bound_mask != 0U) {
+            err = nvs_set_u16(h, "btn_mask", cfg->channel_bound_mask);
+            if (err == ESP_OK) {
+                err = nvs_set_blob(h, "btn_nodes", cfg->channel_node, sizeof(cfg->channel_node));
+            }
+        } else {
+            esp_err_t e = nvs_erase_key(h, "btn_mask");
+            err = (e == ESP_ERR_NVS_NOT_FOUND) ? ESP_OK : e;
+            if (err == ESP_OK) {
+                e   = nvs_erase_key(h, "btn_nodes");
+                err = (e == ESP_ERR_NVS_NOT_FOUND) ? ESP_OK : e;
+            }
         }
     }
     if (err == ESP_OK) { err = nvs_commit(h); }

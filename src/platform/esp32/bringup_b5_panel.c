@@ -34,19 +34,28 @@ NODISCARD static CurrentUa led_budget(BringupTaskContext_Owned *ctx) {
                                                           : ctx->board->led_budget_usb;
 }
 
+/* Renders the status; the chain is only written when the frame changed */
 static void show_status(BringupTaskContext_Owned *ctx, PanelLedStatus status, LedBrightness brightness) {
     B5Panel_Owned *p = &ctx->rt->panel;
     if (!p->strip_ok) {
         return;
     }
     const PanelPalette palette = PanelPalette_default();
-    PanelLeds_render(&p->frame, (PanelLedRenderParams){
+    LedFrame_Owned next;
+    PanelLeds_render(&next, (PanelLedRenderParams){
         .layout = ctx->board->led_layout, .palette = &palette, .current = &ctx->board->led_current,
-        .status = status, .brightness = brightness, .budget = led_budget(ctx)
+        .status = status, .brightness = brightness, .budget = p->budget
     });
+    static_assert(sizeof(LedFrame_Owned) == (UHURA_PANEL_MAX_LEDS * 3U) + 1U, "No padding: memcmp is exact");
+    if (p->frame_valid && (memcmp(&next, &p->frame, sizeof(next)) == 0)) {
+        return;
+    }
+    p->frame = next;
     const LedStripError err = LedStrip_show(&p->strip, &p->frame);
-    if (err != LED_STRIP_OK) {
-        printf("[B5 LED] verzenden mislukt: %s\n", LedStripError_name(err));
+    p->frame_valid = (err == LED_STRIP_OK);
+    if ((err != LED_STRIP_OK) && !p->led_error_reported) {
+        printf("[B5 LED] verzenden mislukt: %s (verdere fouten in de statusregel)\n", LedStripError_name(err));
+        p->led_error_reported = true;
     }
 }
 
@@ -54,6 +63,7 @@ static void show_dark(BringupTaskContext_Owned *ctx) {
     show_status(ctx, (PanelLedStatus){0}, ctx->board->led_brightness);
 }
 
+/* Red MIC-ON LED: the driver only writes OLAT when the value changes */
 static void set_mic_led(BringupTaskContext_Owned *ctx, bool on) {
     B5Panel_Owned *p = &ctx->rt->panel;
     if (!p->panel_ok) {
@@ -61,8 +71,9 @@ static void set_mic_led(BringupTaskContext_Owned *ctx, bool on) {
     }
     const ExpanderPortBits olat = PanelPinMap_output_latch(ctx->board->panel_map,
                                                            (PanelOutputState){ .mic_on = on });
-    if (Mcp23017_write_latch(&p->mcp, olat) != MCP23017_OK) {
-        printf("[B5 PANEEL] rode LED schrijven mislukt\n");
+    if ((Mcp23017_write_latch(&p->mcp, olat) != MCP23017_OK) && !p->mic_led_error_reported) {
+        printf("[B5 PANEEL] rode MIC-LED schrijven mislukt (welzijnsvenster blijft wel werken: besluit B)\n");
+        p->mic_led_error_reported = true;
     }
 }
 
@@ -134,10 +145,11 @@ void BringupB5_init(BringupTaskContext_Owned *ctx) {
         }
     }
 
+    p->budget = led_budget(ctx);
     const LedStripError serr = LedStrip_init(&p->strip, board);
     if (serr == LED_STRIP_OK) {
         p->strip_ok = true;
-        const CurrentUa budget = led_budget(ctx);
+        const CurrentUa budget = p->budget;
         printf("  WS2812-keten: %u LEDs op GPIO%d, budget %" PRIu32 " mA, helderheid %u/255\n",
                (unsigned)p->strip.led_count, (int)board->led_strip_pin.pin, budget.ua / 1000U,
                (unsigned)board->led_brightness.level);
@@ -208,21 +220,25 @@ static void show_live(BringupTaskContext_Owned *ctx, PanelButtonMask held) {
     set_mic_led(ctx, any);
 }
 
-void BringupB5_poll(BringupTaskContext_Owned *ctx) {
+NODISCARD PanelButtonEvents BringupB5_sample(BringupTaskContext_Owned *ctx, bool *out_lost) {
     assert(ctx != NULL);
+    assert(out_lost != NULL);
     B5Panel_Owned *p = &ctx->rt->panel;
-    if (!p->is_initialized || !p->mcp.is_initialized) {
-        return;
+    *out_lost = false;
+    if (!p->is_initialized || !p->mcp.is_initialized || !p->input.is_initialized) {
+        return (PanelButtonEvents){0}; /* No panel on this box */
     }
 
     ++p->ticks;
     if (p->ticks >= B5_CHECK_TICKS) {
-        p->ticks = 0U;
+        p->ticks  = 0U;
+        p->budget = led_budget(ctx); /* USB <-> DC can change at run time */
         const Mcp23017CheckResult r = Mcp23017_check(&p->mcp);
         if (r == MCP23017_CHECK_RECONFIGURED) {
             printf("[B5 PANEEL] MCP23017 was gereset (spanningsdip/losgekoppeld): opnieuw ingesteld (%" PRIu32 "x)\n",
                    p->mcp.reconfigs);
-            p->panel_ok = true;
+            p->panel_ok               = true;
+            p->mic_led_error_reported = false;
         } else if ((r == MCP23017_CHECK_FAILED) && p->panel_ok) {
             printf("[B5 PANEEL] MCP23017 reageert niet meer\n");
             p->panel_ok = false;
@@ -230,23 +246,66 @@ void BringupB5_poll(BringupTaskContext_Owned *ctx) {
     }
 
     ExpanderPortBits raw = { 0U };
+    const int64_t t0 = esp_timer_get_time();
     const Mcp23017Error rerr = Mcp23017_read_port(&p->mcp, &raw);
-    PanelButtonEvents ev;
+    const uint32_t dt = (uint32_t)(esp_timer_get_time() - t0);
+    p->i2c_sum_us += dt;
+    p->i2c_max_us  = (dt > p->i2c_max_us) ? dt : p->i2c_max_us;
+    ++p->i2c_reads;
+
     if (rerr != MCP23017_OK) {
-        ev = PanelInput_feed_lost(&p->input);
+        const PanelButtonEvents ev = PanelInput_feed_lost(&p->input);
+        *out_lost = true;
         if (ev.released.bits != 0U) {
             ++p->lost_events;
             printf("[B5 PANEEL] onleesbaar (%s): ALLE ingedrukte knoppen losgelaten (fail-safe)\n",
                    Mcp23017Error_name(rerr));
         }
-    } else {
-        ev = PanelInput_feed(&p->input, raw);
+        return ev;
     }
+    return PanelInput_feed(&p->input, raw);
+}
 
+void BringupB5_poll(BringupTaskContext_Owned *ctx) {
+    assert(ctx != NULL);
+    B5Panel_Owned *p = &ctx->rt->panel;
+    bool lost = false;
+    const PanelButtonEvents ev = BringupB5_sample(ctx, &lost);
     if (p->live_test && ((ev.pressed.bits | ev.released.bits) != 0U)) {
         print_events(ctx, ev);
         show_live(ctx, ev.held);
     }
+}
+
+void BringupB5_show(BringupTaskContext_Owned *ctx, PanelLedStatus status, bool mic_on) {
+    assert(ctx != NULL);
+    if (!ctx->rt->panel.is_initialized) {
+        return;
+    }
+    show_status(ctx, status, ctx->board->led_brightness);
+    set_mic_led(ctx, mic_on);
+}
+
+void BringupB5_dark(BringupTaskContext_Owned *ctx) {
+    BringupB5_show(ctx, (PanelLedStatus){0}, false);
+}
+
+void BringupB5_status(BringupTaskContext_Owned *ctx) {
+    assert(ctx != NULL);
+    B5Panel_Owned *p = &ctx->rt->panel;
+    if (!p->is_initialized || !p->mcp.is_initialized) {
+        printf("           paneel: niet aangesloten | LEDs: %s (%" PRIu32 " frames, %" PRIu32 " fouten)\n",
+               p->strip_ok ? "actief" : "uit", p->strip.frames_sent, p->strip.tx_errors);
+        return;
+    }
+    const uint32_t avg = (p->i2c_reads > 0U) ? (uint32_t)(p->i2c_sum_us / p->i2c_reads) : 0U;
+    printf("           paneel: %s | I2C lezen gem %" PRIu32 " us piek %" PRIu32 " us | leesfouten %" PRIu32
+           " | herstel %" PRIu32 " | fail-safe %" PRIu32 " | LED-frames %" PRIu32 " (fout %" PRIu32 ")\n",
+           p->panel_ok ? "OK" : "FOUT", avg, p->i2c_max_us, p->mcp.read_errors, p->mcp.reconfigs,
+           p->lost_events, p->strip.frames_sent, p->strip.tx_errors);
+    p->i2c_sum_us = 0U;
+    p->i2c_max_us = 0U;
+    p->i2c_reads  = 0U;
 }
 
 static void toggle_live_test(BringupTaskContext_Owned *ctx) {
@@ -275,7 +334,7 @@ static void led_walk_and_measure(BringupTaskContext_Owned *ctx) {
         return;
     }
     const PanelLedLayout *layout = ctx->board->led_layout;
-    const CurrentUa budget = led_budget(ctx);
+    const CurrentUa budget = p->budget;
 
     printf("[B5] LED-RONDGANG: elke LED %u ms wit (helderheid %u/255)\n",
            (unsigned)B5_WALK_STEP_MS, (unsigned)ctx->board->led_brightness.level);
@@ -293,7 +352,7 @@ static void led_walk_and_measure(BringupTaskContext_Owned *ctx) {
             printf(" %u", (unsigned)(d->person_channel + 1U));
         }
         printf("\n");
-        (void)LedStrip_show(&p->strip, &p->frame);
+        p->frame_valid = (LedStrip_show(&p->strip, &p->frame) == LED_STRIP_OK);
         vTaskDelay(pdMS_TO_TICKS(B5_WALK_STEP_MS));
     }
 
@@ -310,7 +369,7 @@ static void led_walk_and_measure(BringupTaskContext_Owned *ctx) {
         LedFrame_limit_current(&p->frame, &ctx->board->led_current, budget);
         printf("     LED 1 %s op %u/255 (stroom = deze waarde min de ruststroom)\n", k_names[c],
                (unsigned)((c == 0U) ? p->frame.px[1].r : (c == 1U) ? p->frame.px[1].g : p->frame.px[1].b));
-        (void)LedStrip_show(&p->strip, &p->frame);
+        p->frame_valid = (LedStrip_show(&p->strip, &p->frame) == LED_STRIP_OK);
         vTaskDelay(pdMS_TO_TICKS(B5_MEASURE_STEP_MS));
     }
     show_dark(ctx);

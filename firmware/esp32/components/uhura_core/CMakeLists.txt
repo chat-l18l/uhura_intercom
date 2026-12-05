@@ -15,6 +15,7 @@ idf_component_register(
         "${UHURA_ROOT}/src/core/panel_map.c"
         "${UHURA_ROOT}/src/core/panel_input.c"
         "${UHURA_ROOT}/src/core/panel_leds.c"
+        "${UHURA_ROOT}/src/core/talk_arbiter.c"
         "${UHURA_ROOT}/src/core/audio_dsp.c"
         "${UHURA_ROOT}/src/core/spsc_pcm_ring.c"
         "${UHURA_ROOT}/src/core/opus_codec.c"
@@ -53,6 +54,7 @@ set(UHURA_OWN_CORE_SRCS
     "${UHURA_ROOT}/src/core/panel_map.c"
     "${UHURA_ROOT}/src/core/panel_input.c"
     "${UHURA_ROOT}/src/core/panel_leds.c"
+    "${UHURA_ROOT}/src/core/talk_arbiter.c"
 )
 
 set_source_files_properties(${UHURA_OWN_CORE_SRCS} PROPERTIES

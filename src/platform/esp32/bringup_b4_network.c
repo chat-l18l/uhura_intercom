@@ -14,6 +14,7 @@
  *
  *   [w] Wi-Fi SSID + passphrase (masked)   [n] station name   [k] kring
  *   [a] allow-listen (+CODE / -CODE)       [i] identity & settings
+ *   [b] bind a person button to a box code (Besluit 4, B5c)
  *   [S] Wi-Fi scan: which 2.4 GHz networks does the box see? (diagnostics)
  *   [F] factory reset: PIN (Kconfig, default 1234) + confirmation ->
  *       Wi-Fi off, amp silent, RAM secrets wiped, NVS partition PHYSICALLY
@@ -87,6 +88,13 @@ static void print_identity(BringupTaskContext_Owned *ctx) {
            (cfg->allow_count == 0U) ? " (niemand: veilige standaard)" : "");
     for (uint8_t i = 0U; i < cfg->allow_count; ++i) {
         printf("      %s\n", CryptoIdentity_format_node_code(cfg->allow_listen[i]).chars);
+    }
+    printf("  - Knoppen        : %s\n", (cfg->channel_bound_mask == 0U) ? "geen gekoppeld -> [b]" : "");
+    for (uint8_t i = 0U; i < NODE_PERSON_CHANNELS_MAX; ++i) {
+        NodeId node = {0};
+        if (NodeConfig_channel_node(cfg, (PersonChannel){ .index = i }, &node)) {
+            printf("      knop %u -> %s\n", (unsigned)(i + 1U), CryptoIdentity_format_node_code(node).chars);
+        }
     }
     const NvsUsage u = IdentityNvs_usage();
     printf("  - NVS            : %" PRIu32 " entries gebruikt, %" PRIu32 " vrij, %" PRIu32 " namespaces\n",
@@ -203,6 +211,62 @@ static void menu_allow_listen(BringupTaskContext_Owned *ctx) {
     }
     printf("  %s %s\n", (line.text[0] == '+') ? "Toegestaan:" : "Ingetrokken:",
            CryptoIdentity_format_node_code(node).chars);
+    (void)save_config(ctx);
+}
+
+/* [b] Besluit 4: bind a person button to a box code, stored locally in NVS.
+ * "3 2250-4DF2-BCA4-B047" = button 3 -> that box, "3 -" = unbind button 3.
+ * Only from this menu, i.e. with the intercom stopped (Invariant #3). */
+static void menu_bind_button(BringupTaskContext_Owned *ctx) {
+    IdentityNvs_Owned *id = &ctx->rt->identity;
+    ConsoleLine_Owned line = {0};
+    printf("\n[b] Persoonknop koppelen aan een kastje (vast, ook na herstart)\n");
+    printf("  'N XXXX-XXXX-XXXX-XXXX' = knop N koppelen, 'N -' = knop N losmaken (N = 1..%u)\n",
+           (unsigned)NODE_PERSON_CHANNELS_MAX);
+    if (prompt(ctx, "Knop:", (ConsoleLineParams){ .echo = CONSOLE_ECHO_PLAIN,
+                                                  .timeout = { .ms = B4_LINE_TIMEOUT_MS } },
+               &line) != CONSOLE_LINE_OK) {
+        return;
+    }
+    /* Parse "N" (1 or 2 digits), one space, then "-" or a code */
+    uint32_t n   = 0U;
+    uint16_t pos = 0U;
+    while ((pos < line.len) && (pos < 2U) && (line.text[pos] >= '0') && (line.text[pos] <= '9')) {
+        n = (n * 10U) + (uint32_t)(line.text[pos] - '0');
+        ++pos;
+    }
+    if ((pos == 0U) || (n < 1U) || (n > NODE_PERSON_CHANNELS_MAX) || (pos >= line.len) || (line.text[pos] != ' ')) {
+        printf("  Formaat: knopnummer, spatie, code of '-'. Niets gewijzigd.\n");
+        return;
+    }
+    ++pos;
+    const PersonChannel ch = { .index = (uint8_t)(n - 1U) };
+    NodeConfigError err = NODE_CFG_OK;
+    if ((((size_t)line.len - (size_t)pos) == 1U) && (line.text[pos] == '-')) {
+        err = NodeConfig_unbind_channel(&id->config, ch);
+        if (err == NODE_CFG_OK) {
+            printf("  Knop %" PRIu32 " losgemaakt.\n", n);
+        }
+    } else {
+        NodeId node = {0};
+        const ByteSlice_Loaned code = { .data = (const uint8_t *)&line.text[pos], .len = (size_t)line.len - (size_t)pos };
+        if (CryptoIdentity_parse_node_code(code, &node) != CRYPTO_OK) {
+            printf("  Ongeldige code. Niets gewijzigd.\n");
+            return;
+        }
+        if (node.val == id->keypair.node_id.val) {
+            printf("  Dat is de eigen code van dit kastje. Niets gewijzigd.\n");
+            return;
+        }
+        err = NodeConfig_bind_channel(&id->config, (ChannelBindParams){ .channel = ch, .node = node });
+        if (err == NODE_CFG_OK) {
+            printf("  Knop %" PRIu32 " -> %s\n", n, CryptoIdentity_format_node_code(node).chars);
+        }
+    }
+    if (err != NODE_CFG_OK) {
+        printf("  %s. Niets gewijzigd.\n", NodeConfig_error_text(err));
+        return;
+    }
     (void)save_config(ctx);
 }
 
@@ -347,7 +411,7 @@ static void menu_factory_reset(BringupTaskContext_Owned *ctx) {
 
 void BringupB4_print_menu(void) {
     printf("=== STAP B4a (identiteit & netwerk) ========================================\n");
-    printf("  [w] Wi-Fi   [S] Wi-Fi scan   [n] naam   [k] kring   [a] luisterrecht   [i] info\n");
+    printf("  [w] Wi-Fi   [S] Wi-Fi scan   [n] naam   [k] kring   [a] luisterrecht   [b] knop koppelen   [i] info\n");
     printf("  [F] FABRIEKSRESET (pincode) - alles wissen bij verhuizen\n");
     printf("  [T] live intercom starten (B4b)\n");
     printf("============================================================================\n");
@@ -412,6 +476,7 @@ NODISCARD bool BringupB4_handle_key(BringupTaskContext_Owned *ctx, B4Network_Own
         case 'n': case 'N': menu_name(ctx);          return true;
         case 'k': case 'K': menu_kring(ctx);         return true;
         case 'a': case 'A': menu_allow_listen(ctx);  return true;
+        case 'b': case 'B': menu_bind_button(ctx);   return true;
         case 'i': case 'I':
             printf("\n[i] Identiteit & netwerk\n");
             print_identity(ctx);

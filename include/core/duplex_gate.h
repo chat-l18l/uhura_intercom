@@ -46,7 +46,8 @@ typedef enum {
     CHIME_PATTERN_CALL_INCOMING,
     CHIME_PATTERN_CARE_ALERT,
     CHIME_PATTERN_LISTEN_OPEN,
-    CHIME_PATTERN_LISTEN_CLOSED
+    CHIME_PATTERN_LISTEN_CLOSED,
+    CHIME_PATTERN_UNREACHABLE    /* B5c: person button rejected (offline / not assigned) */
 } ChimePattern;
 
 typedef struct {
@@ -89,6 +90,10 @@ void DuplexGate_stop_auto_reply(DuplexGate_Owned *ctx);
 /* Triggers standard incoming-call whistle or louder Care-Call alert chime */
 void DuplexGate_trigger_incoming_chime(DuplexGate_Owned *ctx);
 void DuplexGate_trigger_care_alert_chime(DuplexGate_Owned *ctx);
+
+/* B5c: low descending 200 ms "bonk" (G4 -> C4): that person cannot be reached.
+ * Only while LISTENING; never opens the microphone. */
+void DuplexGate_trigger_unreachable_chime(DuplexGate_Owned *ctx);
 
 /*
  * Processes one 20 ms (UHURA_SAMPLES_PER_FRAME) audio tick.
