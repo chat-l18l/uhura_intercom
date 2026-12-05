@@ -35,8 +35,8 @@ typedef enum {
 enum {
     TAS5805M_ADDR_FIRST       = 0x2CU, /* ADR pin strap range: 0x2C..0x2F */
     TAS5805M_ADDR_LAST        = 0x2FU,
-    /* DIE_ID (0x67): TAS5805M/TAS5806M family reset value is 0x00 (TAS5806MD datasheet,
-     * confirmed on Louder-ESP32 H9 silicon 2026-12-05). 0x95 belongs to TAS5825M! */
+    /* DIE_ID (0x67) reset = 0h: TAS5805M datasheet SLASEH5D §7.6.1.27
+     * (docs/datasheets/), confirmed on Louder-ESP32 H9 silicon. 0x95 is the TAS5825M! */
     TAS5805M_DIE_ID_EXPECTED  = 0x00U,
     TAS5805M_POWER_STATE_MASK = 0x03U,
     /* Reset-default fingerprint (read before any write), measured on H9 silicon */

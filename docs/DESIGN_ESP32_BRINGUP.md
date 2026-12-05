@@ -15,7 +15,7 @@ Alle keuzes voldoen strikt aan [AGENTS.md](../AGENTS.md) (NASA Power of 10, `0` 
 
 ## 1. Geverifieerde Hardware-Feiten: Sonocotta Louder-ESP32 (Rev H9)
 
-Uit rechtstreekse inspectie van het **Rev H9 schema** (`2610-louder-esp32-h9-schematic.pdf`, blad 1 & 2) en het hardwaredossier in `ESP32_audio_Jarvis` volgen deze exacte feiten en randvoorwaarden:
+Uit rechtstreekse inspectie van het **Rev H9 schema** ([`docs/datasheets/sonocotta_louder_esp32_h9_schematic.pdf`](datasheets/sonocotta_louder_esp32_h9_schematic.pdf), blad 1 & 2; TAS5805M-registers: [`ti_tas5805m_datasheet_slaseh5d.pdf`](datasheets/ti_tas5805m_datasheet_slaseh5d.pdf)) en het hardwaredossier in `ESP32_audio_Jarvis` volgen deze exacte feiten en randvoorwaarden:
 
 ### 1.1 Pinout- & Bus-Tabel (`ESP32-WROVER-IE (8MB)` — `U1`)
 
