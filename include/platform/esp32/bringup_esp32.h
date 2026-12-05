@@ -121,7 +121,7 @@ void BringupB4_poll(BringupTaskContext_Owned *ctx, B4Network_Owned *b4);
 
 void BringupB4_print_menu(void);
 
-/* Handles [w] [n] [k] [a] [i] [F]; returns false for keys it does not own */
+/* Handles [w] [S] [n] [k] [a] [i] [F]; returns false for keys it does not own */
 NODISCARD bool BringupB4_handle_key(BringupTaskContext_Owned *ctx, B4Network_Owned *b4,
                                     ConsoleKey key);
 

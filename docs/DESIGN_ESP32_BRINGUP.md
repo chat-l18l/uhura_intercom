@@ -25,6 +25,7 @@ Uit rechtstreekse inspectie van het **Rev H9 schema** ([`docs/datasheets/sonocot
 | Functie | Netlabel (H9 Schema) | ESP32 GPIO | Richting / Hardware-Details op Print | Kritieke Randvoorwaarde in Firmware |
 |---|---|---|---|---|
 | **MCU & Geheugen** | `U1` | `GPIO16`, `GPIO17` (`NC`) | `ESP32-WROVER-IE (8MB)` (Xtensa LX6 dual-core, 3.3V Quad PSRAM) | **NOOIT** `GPIO16`/`17` aanraken (intern PSRAM CS/CLK). `4 MB` PSRAM gemapt op `0x3F800000`. |
+| **Wi-Fi Antenne** | `IPEX` (`U1`) | — | **ESP32-WROVER-IE heeft GEEN PCB-antenne**, alleen een IPEX/U.FL-connector voor een externe 2,4 GHz-antenne (datasheet `espressif_esp32-wrover-e_wrover-ie_datasheet_en.pdf`: "ESP32-WROVER-IE with a connector for an external antenna") | **Altijd een 2,4 GHz-antenne aansluiten** vóór Wi-Fi-gebruik. Zonder antenne ziet de scan (`[S]`) hooguit één heel zwak netwerk (gemeten: 1 netwerk op −87 dBm). |
 | **USB-C Console** | `MCU_TX` / `MCU_RX` | `GPIO1` / `GPIO3` | `CH340C` (`U4`) met DTR/RTS auto-reset (`Q1`/`Q2`) | Standaard `UART0` console & flash op `115200` / `921600` baud. |
 | **I²S Bit Clock** | `I2S_CLK` | **`GPIO26`** | Via `R5` (`100 Ω`) naar `TAS5805M` pin 7 (`SCLK`) én `MIC HDR` (`U7`/`U8`) | **Gedeelde klok** voor zowel versterker als microfoons: continu `64×fs` (`3,072 MHz` bij `48 kHz`) laten draaien! |
 | **I²S Word Select** | `I2S_WS` | **`GPIO25`** | Via `R4` (`100 Ω`) naar `TAS5805M` pin 6 (`LRCLK`) én `MIC HDR` (`U7`/`U8`) | **Gedeelde LRCLK** (`48 kHz`, standaard Philips I²S, `2 × 32-bit` slots). |
@@ -463,6 +464,14 @@ Gescript getest met `flash_com.ps1 -SendKeys "c4c4-4+m4mfx4r4c"` op `COM8`:
 | **A4.W** na herstart | **Nieuwe** code `BE34-5FE2-8C77-36C3`, naam `Uhura-BE34`, kring terug op `thuis`, NVS weer alleen de nieuwe seed en standaardinstellingen |
 
 **Aandachtspunt voor B4b:** na Wi-Fi-init is nog **64 KB** interne heap vrij, en `esp_wifi_start` en de sockets nemen daar nog van af. B4b meet de heap na verbinden en tijdens een gesprek. Wordt het krap, dan zijn de opties: de B1-arena (`loopback_peer_core`) en de B3-recorder alleen in hun eigen stap reserveren, en minder Wi-Fi RX-buffers.
+
+**Wi-Fi-diagnose `[S]` (toegevoegd 2026-12-05):**
+- **Wat het doet:** een blokkerende scan op 2,4 GHz. De herverbindpogingen worden zolang gepauzeerd en daarna hervat.
+- **Wat het toont:** RSSI, kanaal, beveiliging en SSID. Het ingestelde netwerk wordt gemarkeerd. Wijkt de naam alleen in hoofdletters af, dan stelt de scan de juiste naam voor.
+- **Uitleg bij reden 201:** is het ingestelde netwerk niet zichtbaar, dan legt de scan uit waarom (5 GHz, een verborgen SSID, of te ver weg).
+- **Gemeten:** het ingestelde `HT50` gaf reden 201 (`NO_AP_FOUND`). De scan zag maar **één** netwerk (`OETELX`, −87 dBm, kanaal 8). Dat wijst op een **ontbrekende externe antenne** (WROVER-**IE**, zie §1.1) en/of een netwerk dat alleen op 5 GHz zendt.
+- **Audio:** liep tijdens de scan ongestoord door (`TX = RX`, `err = 0`).
+- **Werkwijze:** flashen en monitoren gaat ook vanuit WSL (`usbipd attach --wsl --busid 1-4` → `/dev/ttyUSB0` → `pixi run esp-flash-monitor`).
 
 **Nog door gebruiker te controleren:**
 - `[w]` met het echte netwerk: verbinden, IP-adres en RSSI, opnieuw verbinden na een reset;

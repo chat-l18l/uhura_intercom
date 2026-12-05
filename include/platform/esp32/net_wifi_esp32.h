@@ -20,7 +20,8 @@
 
 enum {
     WIFI_BACKOFF_MIN_MS = 1000U,
-    WIFI_BACKOFF_MAX_MS = 30000U
+    WIFI_BACKOFF_MAX_MS = 30000U,
+    WIFI_SCAN_MAX_APS   = 20U     /* Strongest N networks are kept (sorted by RSSI) */
 };
 
 typedef enum {
@@ -35,11 +36,37 @@ typedef enum {
     WIFI_ERR_INIT,
     WIFI_ERR_CONFIG,
     WIFI_ERR_START,
-    WIFI_ERR_NO_CREDENTIALS
+    WIFI_ERR_NO_CREDENTIALS,
+    WIFI_ERR_SCAN
 } WifiError;
 
 typedef struct { uint32_t addr_be; } Ipv4AddrBe;  /* Network byte order as stored by lwIP */
 typedef struct { int8_t dbm; } WifiRssi;
+
+typedef enum {
+    WIFI_SEC_OPEN = 0,
+    WIFI_SEC_WEP,
+    WIFI_SEC_WPA,
+    WIFI_SEC_WPA2,
+    WIFI_SEC_WPA_WPA2,
+    WIFI_SEC_WPA3,
+    WIFI_SEC_WPA2_WPA3,
+    WIFI_SEC_ENTERPRISE,  /* Not supported by the intercom (no 802.1X credentials) */
+    WIFI_SEC_OTHER
+} WifiSecurity;
+
+typedef struct {
+    char         ssid[WIFI_SSID_MAX_CHARS + 1U]; /* Raw bytes, NUL-terminated */
+    WifiRssi     rssi;
+    uint8_t      channel;   /* 1..13 (ESP32 is 2.4 GHz only) */
+    WifiSecurity security;
+} WifiScanEntry;
+
+typedef struct {
+    WifiScanEntry entries[WIFI_SCAN_MAX_APS];
+    uint8_t       count;        /* Entries kept */
+    uint16_t      total_found;  /* Networks seen in total */
+} WifiScanResult;
 
 typedef struct {
     WifiState  state;
@@ -71,6 +98,14 @@ NODISCARD WifiError WifiStation_connect(WifiStation_Owned *ctx, const NodeConfig
 void WifiStation_poll(WifiStation_Owned *ctx);
 
 NODISCARD WifiStatus WifiStation_status(const WifiStation_Owned *ctx);
+
+/* Blocking 2.4 GHz scan (~2-3 s). Pauses reconnect attempts while scanning and
+ * resumes them afterwards. Starts the radio scan-only if it was off. Only for
+ * local diagnostics: a scan while connected briefly leaves the channel, so it
+ * must not be used during a call. */
+NODISCARD WifiError WifiStation_scan(WifiStation_Owned *ctx, WifiScanResult *out);
+
+NODISCARD const char *WifiStation_security_name(WifiSecurity sec);
 
 /* Disconnect + stop the radio (before a factory reset or credential change) */
 void WifiStation_stop(WifiStation_Owned *ctx);

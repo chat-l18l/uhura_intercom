@@ -14,6 +14,7 @@
  *
  *   [w] Wi-Fi SSID + passphrase (masked)   [n] station name   [k] kring
  *   [a] allow-listen (+CODE / -CODE)       [i] identity & settings
+ *   [S] Wi-Fi scan: which 2.4 GHz networks does the box see? (diagnostics)
  *   [F] factory reset: PIN (Kconfig, default 1234) + confirmation ->
  *       Wi-Fi off, amp silent, RAM secrets wiped, NVS partition PHYSICALLY
  *       erased and verified 0xFF, restart with a brand-new identity.
@@ -205,6 +206,76 @@ static void menu_allow_listen(BringupTaskContext_Owned *ctx) {
     (void)save_config(ctx);
 }
 
+/* SSIDs are raw bytes: print printable ASCII and UTF-8, replace control chars */
+static void print_ssid_safe(const char *ssid) {
+    for (size_t i = 0U; ssid[i] != '\0' && i < (size_t)WIFI_SSID_MAX_CHARS; ++i) {
+        const uint8_t c = (uint8_t)ssid[i];
+        (void)putchar((c < 0x20U || c == 0x7FU) ? '?' : (int)c);
+    }
+}
+
+NODISCARD static bool ascii_equal_ignore_case(const char *a, const char *b) {
+    size_t i = 0U;
+    for (; a[i] != '\0' && b[i] != '\0' && i < (size_t)WIFI_SSID_MAX_CHARS; ++i) {
+        char x = a[i];
+        char y = b[i];
+        x = (x >= 'A' && x <= 'Z') ? (char)(x + ('a' - 'A')) : x;
+        y = (y >= 'A' && y <= 'Z') ? (char)(y + ('a' - 'A')) : y;
+        if (x != y) {
+            return false;
+        }
+    }
+    return a[i] == b[i];
+}
+
+static void menu_wifi_scan(BringupTaskContext_Owned *ctx) {
+    const NodeConfig_Owned *cfg = &ctx->rt->identity.config;
+    WifiScanResult res;
+    printf("\n[S] Wi-Fi scan (2,4 GHz, kanaal 1-13; de ESP32 ziet GEEN 5 GHz)...\n");
+    (void)fflush(stdout);
+    const WifiError err = WifiStation_scan(&ctx->rt->wifi, &res);
+    if (err != WIFI_OK) {
+        printf("  ! Scan mislukt (fout %d)\n", (int)err);
+        return;
+    }
+    printf("  %u netwerk(en) gevonden%s\n", (unsigned)res.total_found,
+           (res.total_found > res.count) ? ", sterkste getoond" : "");
+    printf("   nr  RSSI  kan  beveiliging  SSID\n");
+    bool exact = false;
+    int  near_idx = -1;
+    for (uint8_t i = 0U; i < res.count; ++i) {
+        const WifiScanEntry *e = &res.entries[i];
+        const bool is_cfg = cfg->has_wifi && (strcmp(e->ssid, cfg->wifi_ssid.text) == 0);
+        exact = exact || is_cfg;
+        if (!is_cfg && cfg->has_wifi && near_idx < 0 &&
+            ascii_equal_ignore_case(e->ssid, cfg->wifi_ssid.text)) {
+            near_idx = (int)i;
+        }
+        printf("  %3u  %4d  %3u  %-11s  \"", (unsigned)(i + 1U), (int)e->rssi.dbm,
+               (unsigned)e->channel, WifiStation_security_name(e->security));
+        print_ssid_safe(e->ssid);
+        printf("\"%s%s\n", (e->ssid[0] == '\0') ? " (verborgen)" : "",
+               is_cfg ? "  <- INGESTELD" : "");
+    }
+    if (!cfg->has_wifi) {
+        printf("  Nog geen netwerk ingesteld: kies er een met [w].\n");
+        return;
+    }
+    if (exact) {
+        printf("  Ingesteld netwerk \"%s\" is zichtbaar.%s\n", cfg->wifi_ssid.text,
+               " Lukt verbinden niet: controleer het wachtwoord (reden 202/204/15).");
+        return;
+    }
+    printf("  ! Ingesteld netwerk \"%s\" is NIET zichtbaar op 2,4 GHz (verklaart reden 201).\n",
+           cfg->wifi_ssid.text);
+    if (near_idx >= 0) {
+        printf("    Bedoel je \"%s\"? Hoofdletters tellen mee: stel opnieuw in met [w].\n",
+               res.entries[near_idx].ssid);
+    }
+    printf("    Mogelijke oorzaken: netwerk zendt alleen op 5 GHz (hotspot: iPhone 'Maximaliseer\n");
+    printf("    compatibiliteit' aan / Android band 2,4 GHz), verborgen SSID, of te ver weg.\n");
+}
+
 /* Wipes RAM that may hold secrets or private audio outside the identity module */
 static void wipe_other_ram_secrets(BringupTaskContext_Owned *ctx) {
     IntercomCore_wipe(&ctx->psram_app->primary_core);
@@ -268,7 +339,7 @@ static void menu_factory_reset(BringupTaskContext_Owned *ctx) {
 
 void BringupB4_print_menu(void) {
     printf("=== STAP B4a (identiteit & netwerk) ========================================\n");
-    printf("  [w] Wi-Fi   [n] naam   [k] kring   [a] luisterrecht   [i] info\n");
+    printf("  [w] Wi-Fi   [S] Wi-Fi scan   [n] naam   [k] kring   [a] luisterrecht   [i] info\n");
     printf("  [F] FABRIEKSRESET (pincode) - alles wissen bij verhuizen\n");
     printf("============================================================================\n");
 }
@@ -339,6 +410,7 @@ NODISCARD bool BringupB4_handle_key(BringupTaskContext_Owned *ctx, B4Network_Own
             print_heap("nu");
             return true;
         case 'F':           menu_factory_reset(ctx); return true; /* Capital F only */
+        case 'S':           menu_wifi_scan(ctx);     return true; /* Capital S: [s] = B3 source */
         default:            return false;
     }
 }
