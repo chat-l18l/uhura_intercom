@@ -355,7 +355,7 @@ Gescript getest met `flash_com.ps1 -SendKeys "c4c4-4+m4mfx4r4c"` op `COM8`:
 ### Stap B4 — Volledige UHURA Intercom App: NVS-Identiteit, Wi-Fi, Off-Grid `LAN_BEACON` & Switchboard
 - **Hardware nodig:** Louder-ESP32 H9 met luidsprekers op Wi-Fi, samen met jouw **Windows 11 (`uhura.exe`)** en/of **Linux (`uhura`)** post!
 - **Wat we bouwen:**
-  1. `identity_nvs_esp32.c`: Eenmalige generatie en opslag van `NodeKeypair_Owned` in ESP32 NVS (`esp_fill_random()`) → print `"Mijn Code: XXXX-XXXX-XXXX-XXXX"` bij boot op UART. **Inclusief expliciete NVS-schrijftest tijdens lopende audio** om te bewijzen dat de SRAM-audioketen (`Invariant #3`) nul glitches geeft!
+  1. `identity_nvs_esp32.c`: Eenmalige generatie en opslag van `NodeKeypair_Owned` in ESP32 NVS (`esp_fill_random()`) → print `"Mijn Code: XXXX-XXXX-XXXX-XXXX"` bij boot op UART. **Inclusief een gemeten NVS-schrijftest tijdens lopende audio (B4c).** Die laat zien hoe lang de onderbreking duurt. Een flash-write zet alle taken stil, ook als de audio in SRAM staat; zie vondst 1 hieronder. Daarom geldt: nooit schrijven tijdens audio.
   2. `net_lwip_esp32.c`: Snelle Wi-Fi STA connectie + niet-blokkerende LwIP UDP-sockets voor:
      - **Poort `4710`:** Off-Grid `108 B` `LAN_BEACON` (Subnet-Broadcast + Multicast `239.255.85.72:4710` met `IGMP` lidmaatschap én Unicast-Echo reply `< 100 ms`).
      - **Poort `4711`:** Versleutelde `'UHUR'` v2 spraak/heartbeats + optionele **Switchboard uplink** (`l18l.nl:4711`) voor bereikbaarheid over 4G/internet!
@@ -365,6 +365,89 @@ Gescript getest met `flash_com.ps1 -SendKeys "c4c4-4+m4mfx4r4c"` op `COM8`:
   - `A4.2`: Ingesproken spraak vanaf Windows 11 of Linux klinkt direct, helder en zonder haperingen uit de luidsprekers van de Louder-ESP32 (`80 ms` zelfherstellende jitterbuffer).
   - `A4.3`: Indrukken van `SW4` (`GPIO0`) op de Louder-ESP32 stuurt versleutelde `'UHUR'` v2 audio terug naar Windows 11 & Linux.
   - `A4.4`: Een Welzijnsoproep vanaf een geautoriseerde post speelt de voor-toon op noodvolume en sluit na exact `30,0 s` (`1500` frames) of directe afbreek-actie gegarandeerd de microfoon.
+
+#### Stap B4 — Uitgewerkt ontwerp (goedgekeurd 2026-12-05)
+
+**Gebruikssituatie die het ontwerp stuurt:** intercoms **verhuizen regelmatig** naar mensen die er tijdelijk een nodig hebben. Denk aan iemand die na een knieoperatie slecht ter been is en de intercom op het nachtkastje heeft, zodat een naaste snel kan vragen of alles goed gaat, zonder telefoon. Bij elke verhuizing moet het kastje **volledig schoon** zijn: geen oude sleutels, kringen, Wi-Fi-gegevens of luisterrechten van de vorige bewoner.
+
+**Vondsten (bronnen: ESP-IDF v6.1 docs, `spi_flash_concurrency.rst`, `random.rst`, `nvs_flash.h`):**
+1. **Flash schrijven of wissen zet op de ESP32 alle taken stil** (beide cores, PSRAM onbereikbaar). Alleen IRAM-ISR's draaien door. Het wissen van een sector duurt 45–300 ms, en de I²S-DMA overbrugt maar 30 ms. Daarom geldt: **NVS-writes alleen als het toestel stil is**, nooit tijdens een gesprek. Invariant #3 is hierop aangepast.
+2. De I²S-ISR draait nu niet vanuit IRAM. Tijdens een flash-operatie herhaalt de DMA dan de laatste 30 ms (gezoem). Daarom `CONFIG_I2S_ISR_IRAM_SAFE=y`: een onderbreking wordt stilte in plaats van zoem.
+3. **Echte willekeur:** de RNG geeft alleen ware willekeur met de radio aan, of met `bootloader_random_enable()`. Dat laatste mag op de ESP32 **niet samen met ADC of I²S** draaien. Nieuwe sleutels worden daarom gemaakt **als allereerste stap van `app_main`**, vóór `PowerSense` (ADC), I²S en Wi-Fi, en daarna gaat `bootloader_random_disable()` aan. Dat werkt ook direct na een fabrieksreset, als er nog geen Wi-Fi is.
+4. **`nvs_erase_all()` markeert sleutels alleen als gewist**; de bytes blijven in flash staan tot de garbage collector ze opruimt. Alleen **`nvs_flash_erase_partition("nvs")`** wist de flash-sectoren fysiek (`0xFF`).
+5. ESP-IDF bewaart Wi-Fi-gegevens standaard ook in een **eigen** NVS-namespace (`CONFIG_ESP_WIFI_NVS_ENABLED=y`). Die zetten we uit, zodat de gegevens alleen in onze `uhura`-namespace staan. De partitie-wipe dekt het hoe dan ook af.
+6. Er is **geen coredump-partitie** (`COREDUMP_ENABLE_TO_NONE`). Zo blijft dat: een coredump naar flash zou RAM met sleutels op flash zetten.
+7. Wi-Fi standaard in powersave levert 100–300 ms vertraging op (DTIM), dus `WIFI_PS_NONE`. Wi-Fi en lwIP draaien op Core 0, dus `uhura_core_task` gaat naar **Core 1** (naast de audiotaak), in het tempo van de I²S-microfoonblokken. Afspelen krijgt 2 frames voorbuffer en drift-trim, net als `audio_alsa.c`.
+8. Statisch DRAM is 140/180 KB, dus `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y` en de vrije heap meten.
+9. Noodvolume "100 %" wordt op USB-C begrensd op 25 % (−24 dB). Dat is fysiek; voor echt gebruik is een 12 V-adapter nodig.
+
+**Keuzes:**
+- Wi-Fi-gegevens via het UART-menu in NVS (nooit in `sdkconfig` of git).
+- Pure discovery-module in `core/`, eerst voor de ESP32; Linux en Windows later als aparte taak.
+- Switchboard-uplink pas na B4.
+- Invariant #3 aangepast, en nieuwe invariant #7 (volledige fabrieksreset).
+
+**B4a — Identiteit, instellingen, fabrieksreset & Wi-Fi**
+- `identity_nvs_esp32.c`: namespace `uhura` met:
+  - de sleutel-seed;
+  - de postnaam;
+  - de kringen (standaard `thuis`);
+  - Wi-Fi SSID en wachtwoord;
+  - de allow-listen-lijst;
+  - een schema-versie.
+
+  `load_or_create` draait als eerste stap van `app_main` (vondst 3). De UART toont `Mijn Code: XXXX-XXXX-XXXX-XXXX`.
+- UART-instellingen (lokaal, nooit via het netwerk):
+  - `[w]` Wi-Fi (het wachtwoord wordt niet getoond);
+  - `[n]` naam;
+  - `[k]` kring;
+  - `[a]` allow-listen;
+  - `[i]` identiteit en instellingen tonen.
+
+  Opslaan wordt **geweigerd zolang er audio of een gesprek loopt** (vondst 1).
+- **Fabrieksreset `[F]`:**
+  1. Vraag **pincode** (Kconfig `UHURA_FACTORY_RESET_PIN`, standaard `1234`) plus Enter, binnen 30 s. Een verkeerde of verlopen pincode doet niets.
+  2. Nog één bevestiging: `Alle sleutels en instellingen wissen? [j/N]`.
+  3. Netwerk stoppen (geen bakens meer), versterker veilig uit (Hi-Z, 6 ms, PDN# laag), zodat het wissen geen geluid geeft.
+  4. **Geheimen in RAM wissen** met `NodeKeypair_wipe`, `KringKeyring_wipe`, `IntercomCore_wipe` (sessiesleutels) en `SwitchboardClient_wipe`. RAM en PSRAM blijven bij een soft reset bewaard, dus dit is nodig.
+  5. **`nvs_flash_erase_partition("nvs")`**: alle sectoren fysiek gewist (vondst 4).
+  6. **Verifiëren:** NVS opnieuw initialiseren en controleren dat de namespace `uhura` en de seed `NOT_FOUND` geven. Een mislukte verificatie wordt groot gemeld en niet verzwegen.
+  7. `esp_restart()`. Bij het opstarten wordt meteen een **nieuwe identiteit** gemaakt, met een nieuwe code, en vraagt het kastje om Wi-Fi.
+
+  De pincode is een **beveiliging tegen ongelukken, geen beveiliging tegen kwaadwillenden**: wie USB-toegang heeft, kan ook herflashen. Later komt hetzelfde via de Wi-Fi-portal en/of een knoppencombinatie op de MCP23017. Die roepen dan dezelfde `FactoryReset_execute()` aan.
+- `net_wifi_esp32.c`: verbinden als station, `WIFI_PS_NONE`, automatisch opnieuw verbinden met oplopende wachttijd, en IP, RSSI en vrije heap tonen.
+- **Acceptatie B4a:**
+  - **A4.0:** na een herstart dezelfde code; Wi-Fi verbonden met een IP-adres; audiotellers ongestoord.
+  - **A4.W:**
+    - na `[F]` met pincode is er een **andere** code;
+    - de NVS-statistiek toont 0 gebruikte entries in `uhura`;
+    - er zijn geen Wi-Fi-gegevens meer;
+    - een verkeerde pincode doet niets;
+    - de wipe geeft geen geluid.
+
+**B4b — Ontdekking & live spraak met Windows/Linux**
+- Pure discovery-module in `core/` met host-tests.
+- `net_lwip_esp32.c`: poort 4711 (unicast, niet-blokkerend) en poort 4710 (broadcast plus multicast met IGMP), elke 5 s een baken.
+- `uhura_core_task` op Core 1, per microfoonblok:
+  1. ontvangen pakketten verwerken;
+  2. `IntercomCore_tick_frame`;
+  3. het speakerframe naar de afspeelbuffer;
+  4. uitgaande pakketten versturen.
+
+  Het versterkervolume volgt `IntercomCore_effective_volume`, begrensd door de voeding.
+- SW4 is de spreekknop: iedereen tegelijk (All-Call). `[1]`–`[9]` kiest één post. Er komen meters bij voor CPU per frame, jitter en FEC/PLC.
+- **Acceptatie:**
+  - **A4.1:** zichtbaar op Windows en Linux binnen 2 s **nadat Wi-Fi verbonden is**;
+  - **A4.2:** spraak van Windows/Linux naar de ESP32 klinkt helder;
+  - **A4.3:** SW4 stuurt versleutelde spraak naar Windows en Linux.
+
+**B4c — Care-Listen & robuustheid**
+- De allow-listen-lijst staat alleen lokaal (invariant #5).
+- Care-Listen van 30,0 s, met voortoon en noodvolume (begrensd door de voeding). Dat is **A4.4**.
+- Een **gemeten** NVS-write tijdens een gesprek, om vondst 1 vast te leggen.
+- Wi-Fi verbreken en opnieuw verbinden tijdens een gesprek.
+
+**Aandachtspunt bij verhuizen:** na een wipe heeft het kastje een nieuwe code. Oude posten (Windows/Linux) die de vorige code in hun allow-listen-lijst hadden, moeten die regel weghalen. Het nieuwe kastje kunnen ze niet meer ongevraagd afluisteren, want het heeft andere sleutels.
 
 ---
 
