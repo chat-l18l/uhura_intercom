@@ -544,7 +544,10 @@ Gescript getest met `flash_com.ps1 -SendKeys "c4c4-4+m4mfx4r4c"` op `COM8`:
 - **Venstersluiting:**
   - na 18,05 s, doordat de beller opnieuw sprak (ontwerp: dan gaat de microfoon dicht zodat de bewoner hem hoort, zie `intercom_core.c`);
   - na 28,40 s en 5,08 s, met **SW4**: afgebroken, en het antwoord ging **alleen naar `#2`**.
-  - **Een vanzelf aflopend venster van 30,0 s is nog niet op de hardware gemeten.** Het is wel bewezen in `tests/test_care_listen.c` (1500 ticks).
+  - **vanzelf afgelopen na 30,10 s** (beller stil, geen SW4). Daarna `volume 80% | luisteren`.
+    - Verwacht: 6 frames voortoon (120 ms, microfoon nog dicht) + 1500 frames microfoon open = 30,12 s in de toestand `AUTO_REPLY_TX`.
+    - Gemeten 30,10 s; het verschil zit binnen één frame (20 ms) van de meetkorrel. De microfoon stond dus precies **30,0 s** open. Ook bewezen in `tests/test_care_listen.c` (1500 ticks).
+    - Tijdens dat venster: CPU-piek 18,9 ms, 0 overruns, 0 verzendfouten, RSSI −63 dBm.
 - **Far-field-AGC in het venster:** steeds **×14–×16 (+23–24 dB)**, ook in stilte.
   - De ruisvloer vóór de AGC is rms −58..−59 dBFS, met een piek rond **−42 dBFS**. Dat ligt boven de stiltedrempel van −51 dBFS, dus de stilte-begrenzing (+6 dB) grijpt op de ESP32 **nooit** in.
   - Gevolg: **altijd maximale gevoeligheid** (wens van de gebruiker), ten koste van hoorbare ruis bij de luisteraar (rms ongeveer −35 dBFS).
