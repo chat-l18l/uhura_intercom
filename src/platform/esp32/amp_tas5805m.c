@@ -194,8 +194,37 @@ NODISCARD AmpError Tas5805mAmp_start_play(Tas5805mAmp_Owned *ctx, Tas5805mVolume
 
     ctx->volume     = Tas5805m_effective_volume(volume);
     ctx->ceiling    = volume.ceiling;
+    ctx->mute       = AMP_UNMUTED;
     ctx->is_playing = true;
     return AMP_OK;
+}
+
+NODISCARD AmpError Tas5805mAmp_set_volume(Tas5805mAmp_Owned *ctx, Tas5805mVolumeRequest volume) {
+    assert(ctx != NULL);
+    if (!ctx->is_playing) {
+        return AMP_ERR_NOT_POWERED;
+    }
+    const AmpError err = amp_write(ctx, TAS5805M_REG_DIG_VOL_CTL, Tas5805m_volume_to_dig_vol(volume));
+    if (err == AMP_OK) {
+        ctx->volume  = Tas5805m_effective_volume(volume);
+        ctx->ceiling = volume.ceiling;
+    }
+    return err;
+}
+
+NODISCARD AmpError Tas5805mAmp_set_mute(Tas5805mAmp_Owned *ctx, AmpMuteState mute) {
+    assert(ctx != NULL);
+    if (!ctx->is_playing) {
+        return AMP_ERR_NOT_POWERED;
+    }
+    const I2cRegVal ctrl2 = {
+        .val = (mute == AMP_MUTED) ? TAS5805M_CTRL2_PLAY_MUTED : TAS5805M_CTRL2_PLAY
+    };
+    const AmpError err = amp_write(ctx, TAS5805M_REG_DEVICE_CTRL_2, ctrl2);
+    if (err == AMP_OK) {
+        ctx->mute = mute;
+    }
+    return err;
 }
 
 void Tas5805mAmp_shutdown(Tas5805mAmp_Owned *ctx) {

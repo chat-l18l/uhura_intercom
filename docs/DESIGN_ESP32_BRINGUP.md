@@ -1,10 +1,11 @@
 # Ontwerp: Multi-Board ESP32 Architectuur & Stapsgewijze Hardware Bring-up (`Fase 2b`)
 
-> **Actuele Status (2026-12-05 — Stap B2a ✅ en B2b ✅ op hardware, volgende: Stap B2c):**
+> **Actuele Status (2026-12-05 — Stap B2a ✅, B2b ✅ en B2c ✅ op hardware; volgende: Stap B3):**
 > - **Voltooid (`Stap B1 ✅`):** Multi-board ESP-IDF v6.1 architectuur (`firmware/esp32/` + `src/platform/esp32/`), zero-VLA/zero-`malloc` Fixed-Point `Opus 1.5.2` + *Monocypher* integratie, `VDD_ADC` (`GPIO36`) USB-C voedingsbewaking en real-time `20 ms` benchmark zijn **op het fysieke Sonocotta Louder-ESP32 H9 board (`COM8`) geflasht en 100% geslaagd** (`RX: 3,48 ms / 17,3%`, `TX: 11,96 ms / 59,7%`, `203 KB` vrije DMA-SRAM, `3,38 MB` vrije PSRAM).
 > - **Stap B2a ✅ (2026-12-05):** I²S0 full-duplex klok (APLL, `auto_clear`) loopt vóór `PDN#`, `TAS5805M` gevonden op **`0x2D`**, `DIE_ID = 0x00`, reset-defaults bevestigd, `DEEP SLEEP`, nul faults, en **bewezen dat `GPIO33` (`PDN#`) de chip echt uitschakelt**. Zie [Stap B2a resultaten](#stap-b2a--resultaten-op-hardware-2026-12-05).
 > - **Stap B2b ✅ (2026-12-05):** datasheet-conforme start (§7.5.3.1: Hi-Z → 5 ms → FAULTZ-pin → volume → `FAULT_CLEAR` → Play), `POWER_STATE = PLAY`, `FS_MON` 48 kHz, BCLK-ratio 64, `DIG_VOL 0x60` (−24 dB USB-C-plafond), 0 faults, eerste `440 Hz`-toon als 50/50 blokken zonder onderbreking. Zie [Stap B2b resultaten](#stap-b2b--resultaten-op-hardware-2026-12-05).
-> - **Volgende stap bij hervatten (`Stap B2c`):** UHURA-chime op `ToneSynth`, UART-menu (`[c]`/`[4]`/`[+]`/`[-]`/`[m]`/`[f]`) met toetsdoorvoer in `flash_com.ps1`, en I²C-fouttest (A2.4).
+> - **Stap B2c ✅ (2026-12-05):** UART-menu (`[c]` chime via core `DuplexGate`, `[4]`, `[+]`/`[-]`, `[m]`, `[f]`, `[x]`, `[r]`), core-chime met 5 ms fades (ook Linux/Win11), volume nooit boven USB-C-plafond, **A2.4 bewezen**: geïnjecteerde I²C-fout → Hi-Z + `PDN#` laag zonder reboot, `[r]` herstart naar Play. Zie [Stap B2c resultaten](#stap-b2c--resultaten-op-hardware-2026-12-05).
+> - **Volgende stap bij hervatten (`Stap B3`):** audio-capture (`GPIO13` I²S-MEMS of synthetische TX-toon), 2 s opnemen/terugluisteren, `SW4` / optionele `MCP23017`.
 
 Dit document specificeert de modulaire **Multi-Board ESP32-architectuur** (`firmware/esp32/` + `src/platform/esp32/`) en het veilige, **stapsgewijze bring-up plan (`Stap B1 t/m B4`)** voor het UHURA-intercomsysteem.
 
@@ -257,7 +258,7 @@ We bouwen en flashen de **Louder-ESP32 H9** in **vier kleine, afzonderlijk verif
 #### Stap B2 — Opgesplitst in drie hardware-verifieerbare substappen
 - **B2a — Klok, I²C-scan & registers uitlezen (speaker blijft stil):** `i2c_bus_esp32.c`, `audio_i2s_esp32.c` (`AudioI2s_Owned`, I2S0 TX+RX samen aangemaakt, APLL, `auto_clear`, `audio_io_task` op Core 1 met `8 KB` SRAM-stack), `amp_tas5805m.c` (alleen `PDN#` → `DEEP SLEEP` + uitlezen), `bringup_b2_esp32.c`. Pure registerlogica in `tas5805m_regs.h` (header-only, host-getest in `tests/test_tas5805m_regs.c`).
 - **B2b — Play & `440 Hz`:** datasheet §7.5.3.1: Hi-Z (DSP aan) → ≥ 5 ms → ADR/FAULT#-pin als FAULTZ-uitgang → volume via `PowerSense`-plafond (`demping_halve_dB = (100 − pct) × 64 / 100`, `0 %` = `0xFF` mute) → `FAULT_CLEAR` → Play. **Géén `RESET_CTRL`**: dat staat niet in de opstartprocedure, de `PDN#`-puls is al een volledige reset, en `RST_MOD` wist ook het DSP-coëfficiënten-RAM. Toon via de pure `core/tone_synth.c` (256-punts Q15-sinus, lineaire 5 ms fade-in/out, host-getest).
-- **B2c — Chime, UART-menu & fouttest:** pure `ToneSynth_Owned` in `core/` met 5 ms fades, `SW4`, en toetsdoorvoer in `flash_com.ps1` (die leest nu alleen).
+- **B2c — Chime, UART-menu & fouttest:** de bestaande core-chime (`DuplexGate`, G5→C6) kreeg 5 ms fade-in/out (geldt ook voor Linux & Windows; `tests/test_duplex_chime.c`) en wordt via exact het B4-codepad afgespeeld; `console_uart_esp32.c` leest toetsen niet-blokkerend; `I2cDevice_inject_faults()` (alleen met Kconfig `UHURA_I2C_FAULT_INJECTION`, standaard aan in stap B2) bewijst A2.4; `flash_com.ps1` stuurt toetsen door en kan gescript testen met `-SendKeys`.
 - **Stap wisselen:** `pixi run esp-stage-louder B2` (zet de Kconfig-keuze in de bestaande build-`sdkconfig`; `sdkconfig.defaults` overschrijft een bestaande sdkconfig niet).
 
 #### Stap B2a — Resultaten op hardware (2026-12-05)
@@ -289,6 +290,23 @@ We bouwen en flashen de **Louder-ESP32 H9** in **vier kleine, afzonderlijk verif
 **Bring-up les:** een `assert` in de bring-up-taak (frame geleend vóór `PcmFrame_init_silence`) gaf een reboot-lus; elke herstart doorliep weer PDN# → Play. Het `_Owned`/`_Loaned`-contract (`PcmFrame_loan_mut` eist `is_valid`) ving de fout direct.
 
 **Hoorbaar (A2.1/A2.3, bevestigd door gebruiker):** geen plop bij Play, zuivere `440 Hz`-toon, geen tik bij begin of einde.
+
+#### Stap B2c — Resultaten op hardware (2026-12-05)
+Gescript getest met `flash_com.ps1 -SendKeys "c4c4-4+m4mfx4r4c"` op `COM8`:
+
+| Toets | Resultaat |
+|---|---|
+| `[c]` chime | 7/7 frames → 7 audioblokken, 1 audio→stilte-overgang (geen onderbreking) |
+| `[4]` 440 Hz | 50/50 → 50 audioblokken, 1 overgang, 0 I/O-fouten |
+| `[-]` / `[+]` | 20 % = `0x63` (−25,5 dB); `+` stopt op het plafond 25 % = `0x60` (−24 dB) |
+| `[m]` | `DEVICE_CTRL_2 = 0x0B` (mute, chip-ramp) en terug `0x03`; toon tijdens mute loopt door, onhoorbaar |
+| `[f]` | PLAY, 48 kHz / 64 fs, 0 faults, 0 NACKs, `AUTOMUTE_STATE = 0x03` in stilte |
+| `[x]` (A2.4) | 1e geïnjecteerde fout breekt de bewakingsread → Hi-Z (2e fout) → `PDN#` laag; **firmware draait door, geen reboot** |
+| `[r]` | `PDN#` hoog → `DIE_ID` → Hi-Z → volume → PLAY, daarna weer schone toon en chime |
+
+**Meetles:** de eerste versie telde audioblokken als `TX − stilte` en kwam soms één tekort (49/50). Oorzaak: de stilte-teller loopt vóór de blokkerende DMA-write op, de TX-teller erna. Nu telt `tx_audio_blocks` op hetzelfde moment als de stilte-teller (bij het uitlezen van de ring), en klopt de telling exact.
+
+**Bevestigd door gebruiker (A2.1/A2.3):** chime zonder tik, `[+]`/`[-]`/`[m]` zonder plop, en `SW4` speelt de chime. Daarmee is **Stap B2 volledig afgerond**.
 
 ### Stap B3 — Audio-Capture (`I2S_DAT_IN` óf Synthetische TX-Toon) & Knoppen (`SW4` / `MCP23017`)
 - **Hardware nodig:** Zelfde opstelling als Stap B2; werkt **zowel zónder microfoonmodule** (via synthetische TX-modus + `SW4` knop) als **mét** een ingeprikte `ICS-43434`/`INMP441` module op `U7`/`U8` en/of `MCP23017` op I²C!
@@ -335,6 +353,10 @@ We bouwen en flashen de **Louder-ESP32 H9** in **vier kleine, afzonderlijk verif
   - Flashen + live seriële monitor vanuit Windows PowerShell (detecteert `CH340` automatisch of geef `-Port COM8`):
     ```powershell
     pwsh -NoProfile -ExecutionPolicy Bypass -File firmware\esp32\flash_com.ps1 -Port COM8
+    ```
+  - Bring-up menu gescript testen (toetsen na 8 s, 2 s uit elkaar; in een echte console worden toetsen ook live doorgestuurd):
+    ```powershell
+    pwsh -NoProfile -ExecutionPolicy Bypass -File firmware\esp32\flash_com.ps1 -Port COM8 -MonitorSeconds 46 -SendKeys "c4+-mfxr"
     ```
   - Alleen live seriële monitor openen zonder opnieuw te flashen:
     ```powershell

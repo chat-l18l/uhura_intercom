@@ -34,4 +34,14 @@ menu "UHURA Multi-Board & Bring-Up Configuration"
             bool "Step B4: Full Encrypted UHURA Intercom (Wi-Fi + LAN_BEACON + Switchboard)"
     endchoice
 
+    config UHURA_I2C_FAULT_INJECTION
+        bool "Bring-up: allow I2C fault injection (A2.4 safe-state test)"
+        default y if UHURA_STAGE_B2_SOUND_CHIP
+        default n
+        help
+            Compiles I2cDevice_inject_faults() so the Step B2 UART menu key [x]
+            can make the next I2C transfers to the amplifier fail. Proves the
+            amplifier goes to a safe state without a reboot loop. Never enable
+            in the B4 production intercom build.
+
 endmenu

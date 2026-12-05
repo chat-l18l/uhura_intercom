@@ -48,6 +48,11 @@ typedef struct {
     I2cAddr7      addr;
 } Tas5805mAttachParams;
 
+typedef enum {
+    AMP_UNMUTED = 0,
+    AMP_MUTED   = 1  /* DEVICE_CTRL_2 MUTE bit: chip ramps the volume down/up (no click) */
+} AmpMuteState;
+
 typedef struct {
     I2cDevice_Owned dev;
     GpioPin         pdn_pin;
@@ -55,6 +60,7 @@ typedef struct {
     I2cRegVal       die_id;
     VolumePercent   volume;      /* Effective (already clamped) volume */
     VolumePercent   ceiling;     /* Supply-dependent maximum (USB-C: 25 %) */
+    AmpMuteState    mute;
     bool            is_playing;
     bool            is_powered;  /* PDN# driven HIGH */
     bool            is_attached; /* I2C device registered and answered */
@@ -80,6 +86,13 @@ NODISCARD AmpError Tas5805mAmp_write_reg(Tas5805mAmp_Owned *ctx, Tas5805mReg reg
 /* Step B2b: Hi-Z (DSP on) -> wait -> FAULTZ pin -> volume -> FAULT_CLEAR -> PLAY,
  * then verifies POWER_STATE == PLAY. Precondition: I2S clocks running, attached. */
 NODISCARD AmpError Tas5805mAmp_start_play(Tas5805mAmp_Owned *ctx, Tas5805mVolumeRequest volume);
+
+/* Changes the volume while playing (clamped to the ceiling). The chip ramps
+ * DIG_VOL in 0.5 dB steps per sample (DIG_VOL_CTRL2 default), so no zipper/click. */
+NODISCARD AmpError Tas5805mAmp_set_volume(Tas5805mAmp_Owned *ctx, Tas5805mVolumeRequest volume);
+
+/* Soft mute / unmute while playing via DEVICE_CTRL_2 bit 3 (PLAY state kept). */
+NODISCARD AmpError Tas5805mAmp_set_mute(Tas5805mAmp_Owned *ctx, AmpMuteState mute);
 
 /* Graceful, pop-minimised stop: Hi-Z (best effort over I2C) -> 6 ms -> PDN# LOW.
  * Also safe when I2C is broken (A2.4): PDN# always goes LOW. Never reboots. */

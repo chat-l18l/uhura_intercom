@@ -102,6 +102,9 @@ NODISCARD bool DuplexGate_process_frame(
 /* Consumes one-shot flag indicating the 30s Care-Listen timer just finished */
 NODISCARD bool DuplexGate_take_auto_reply_expired(DuplexGate_Owned *ctx);
 
+/* True while a chime still has samples to play (5 ms fade-in/out envelope) */
+NODISCARD bool DuplexGate_is_chime_active(const DuplexGate_Owned *ctx);
+
 NODISCARD DuplexState DuplexGate_state(const DuplexGate_Owned *ctx);
 NODISCARD bool DuplexGate_is_mic_hot(const DuplexGate_Owned *ctx);
 NODISCARD SlotCount DuplexGate_auto_reply_remaining(const DuplexGate_Owned *ctx);

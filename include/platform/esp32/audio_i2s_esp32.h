@@ -57,6 +57,7 @@ typedef enum {
 /* Written only by the audio task, read by any task via AudioI2s_stats() */
 typedef struct {
     _Atomic uint32_t tx_blocks;          /* 20 ms blocks handed to TX DMA */
+    _Atomic uint32_t tx_audio_blocks;    /* ...of which popped from the playback ring */
     _Atomic uint32_t tx_silence_blocks;  /* ...of which digital zeros (ring empty) */
     _Atomic uint32_t audio_to_silence;   /* Audio block followed by a zero block: one per
                                           * finished sound, MORE means a mid-sound underrun */
@@ -66,6 +67,7 @@ typedef struct {
 
 typedef struct {
     uint32_t tx_blocks;
+    uint32_t tx_audio_blocks;
     uint32_t tx_silence_blocks;
     uint32_t audio_to_silence;
     uint32_t rx_blocks;

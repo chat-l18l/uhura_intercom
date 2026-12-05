@@ -7,6 +7,7 @@
 #include "platform/esp32/amp_tas5805m.h"
 #include "platform/esp32/audio_i2s_esp32.h"
 #include "platform/esp32/board_profile.h"
+#include "platform/esp32/console_uart_esp32.h"
 #include "platform/esp32/i2c_bus_esp32.h"
 #include "platform/esp32/power_sense_esp32.h"
 
@@ -46,6 +47,7 @@ typedef struct {
     I2cBus_Owned        i2c_bus;     /* Step B2+: single owner of the shared I2C bus */
     Tas5805mAmp_Owned   amp;         /* Step B2+: TAS5805M (Louder-ESP32) */
     AudioI2s_Owned      audio_i2s;   /* Step B2+: I2S0 duplex + audio task stack (SRAM) */
+    ConsoleUart_Owned   console;     /* Step B2c+: non-blocking UART menu input */
     StaticTask_t        core_task_tcb;
     StackType_t         core_task_stack[BRINGUP_CORE_TASK_STACK_BYTES / sizeof(StackType_t)];
 } EspInternalRuntime_Owned;
@@ -58,8 +60,9 @@ typedef struct {
     const BoardDescriptor    *board;
 } BringupTaskContext_Owned;
 
-/* Step B2a: I2S clock first, PDN# release, I2C scan, DIE_ID & register dump.
- * The amplifier stays in DEEP SLEEP (silent). Never returns. */
+/* Step B2: B2a (clock, I2C scan, PDN# proof) -> B2b (PLAY + 440 Hz) -> B2c
+ * (UART menu: chime, tone, volume, mute, register dump, I2C fault test).
+ * Never returns. */
 [[noreturn]] void BringupB2_run(BringupTaskContext_Owned *ctx);
 
 #endif /* UHURA_PLATFORM_ESP32_BRINGUP_H */

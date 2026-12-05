@@ -1,7 +1,12 @@
 param(
     [string]$Port = "",
     [switch]$MonitorOnly,
-    [int]$MonitorSeconds = 0
+    [int]$MonitorSeconds = 0,
+    # Scripted bring-up menu test: keys are sent one by one after -SendDelayMs,
+    # -SendGapMs apart. A space only waits one extra gap. Example: -SendKeys "c4f+-m"
+    [string]$SendKeys = "",
+    [int]$SendDelayMs = 8000,
+    [int]$SendGapMs = 2000
 )
 
 $ErrorActionPreference = "Stop"
@@ -76,12 +81,38 @@ try {
     $Serial.DiscardInBuffer()
 
     $Deadline = if ($MonitorSeconds -gt 0) { (Get-Date).AddSeconds($MonitorSeconds) } else { [DateTime]::MaxValue }
+
+    # Interactive key forwarding only with a real console (not when stdin is redirected,
+    # e.g. when started from WSL/CI): then [Console]::KeyAvailable would throw.
+    $Interactive = -not [Console]::IsInputRedirected
+    if ($Interactive) {
+        Write-Host "Toetsen worden doorgestuurd naar de ESP32 (Ctrl+C = stoppen)." -ForegroundColor DarkGray
+    }
+    $KeyQueue = $SendKeys.ToCharArray()
+    $KeyIndex = 0
+    $NextKeyAt = (Get-Date).AddMilliseconds($SendDelayMs)
+
     while ((Get-Date) -lt $Deadline) {
+        if ($KeyIndex -lt $KeyQueue.Length -and (Get-Date) -ge $NextKeyAt) {
+            $K = $KeyQueue[$KeyIndex]
+            if ($K -ne ' ') {
+                Write-Host ">>> toets [$K]" -ForegroundColor Yellow
+                $Serial.Write([string]$K)
+            }
+            $KeyIndex++
+            $NextKeyAt = (Get-Date).AddMilliseconds($SendGapMs)
+        }
+        if ($Interactive) {
+            while ([Console]::KeyAvailable) {
+                $Key = [Console]::ReadKey($true)
+                $Serial.Write([string]$Key.KeyChar)
+            }
+        }
         try {
             $Line = $Serial.ReadLine()
             Write-Host $Line.TrimEnd("`r")
         } catch [TimeoutException] {
-            # Keep loop responsive
+            # Keep loop responsive (200 ms) for key forwarding
         }
     }
 } finally {

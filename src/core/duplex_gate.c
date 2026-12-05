@@ -26,8 +26,16 @@ enum {
     CHIME_CLOSE_TOTAL       = 3840U,  /* 80 ms gentle descending close tone */
     PHASE_STEP_C5_Q32       = 46841989U, /* ~523 Hz */
     PHASE_STEP_G5_Q32       = 70149874U, /* ~784 Hz */
-    PHASE_STEP_C6_Q32       = 93683978U  /* ~1047 Hz */
+    PHASE_STEP_C6_Q32       = 93683978U, /* ~1047 Hz */
+    CHIME_FADE_SAMPLES      = 240U       /* 5 ms linear fade-in/out: no click at start/end */
 };
+
+static_assert(CHIME_CLOSE_TOTAL >= 2U * CHIME_FADE_SAMPLES,
+              "Shortest chime must hold a full fade-in and fade-out");
+static_assert(CHIME_OPEN_TOTAL >= 2U * CHIME_FADE_SAMPLES &&
+              CHIME_CALL_TOTAL >= 2U * CHIME_FADE_SAMPLES &&
+              CHIME_CARE_TOTAL >= 2U * CHIME_FADE_SAMPLES,
+              "Every chime must hold a full fade-in and fade-out");
 
 static void start_chime(DuplexGate_Owned *ctx, ChimePattern pattern, uint16_t total_samples) {
     assert(ctx != NULL);
@@ -62,6 +70,16 @@ static uint32_t chime_step_for_progress(ChimePattern pat, uint16_t elapsed) {
            : (uint32_t)PHASE_STEP_C6_Q32;
 }
 
+/* Linear envelope weight 0..CHIME_FADE_SAMPLES: ramps up from the first sample and
+ * down to the last one (the last sample has weight 1/240 instead of a step). */
+NODISCARD static int32_t chime_envelope_weight(uint16_t elapsed, uint16_t remaining) {
+    uint32_t w = (elapsed < remaining) ? (uint32_t)elapsed : (uint32_t)remaining;
+    if (w > CHIME_FADE_SAMPLES) {
+        w = CHIME_FADE_SAMPLES;
+    }
+    return (int32_t)w;
+}
+
 static void overlay_chime_samples(DuplexGate_Owned *ctx, PcmMonoSliceMut_Loaned speaker_out) {
     if (ctx->chime_samples_remaining == 0U) {
         return;
@@ -76,8 +94,10 @@ static void overlay_chime_samples(DuplexGate_Owned *ctx, PcmMonoSliceMut_Loaned 
             (uint16_t)(ctx->chime_samples_total - ctx->chime_samples_remaining);
         const uint32_t step    = chime_step_for_progress(ctx->active_chime, elapsed);
         const size_t lut_idx   = (size_t)((ctx->chime_phase_q32 >> 26U) & 0x3FU);
-        const int32_t mixed =
-            (int32_t)speaker_out.samples[i] + (int32_t)SINE_TABLE_64[lut_idx];
+        const int32_t weight   = chime_envelope_weight(elapsed, ctx->chime_samples_remaining);
+        const int32_t tone     =
+            ((int32_t)SINE_TABLE_64[lut_idx] * weight) / (int32_t)CHIME_FADE_SAMPLES;
+        const int32_t mixed    = (int32_t)speaker_out.samples[i] + tone;
 
         if (mixed > INT16_MAX) {
             speaker_out.samples[i] = INT16_MAX;
@@ -275,6 +295,12 @@ NODISCARD bool DuplexGate_take_auto_reply_expired(DuplexGate_Owned *ctx) {
     const bool expired = ctx->auto_reply_just_expired;
     ctx->auto_reply_just_expired = false;
     return expired;
+}
+
+NODISCARD bool DuplexGate_is_chime_active(const DuplexGate_Owned *ctx) {
+    assert(ctx != NULL);
+    assert(ctx->is_initialized);
+    return ctx->chime_samples_remaining > 0U;
 }
 
 NODISCARD DuplexState DuplexGate_state(const DuplexGate_Owned *ctx) {

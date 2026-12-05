@@ -43,10 +43,13 @@ typedef struct {
     bool        is_initialized;
 } I2cBus_Owned;
 
+typedef struct { uint8_t count; } I2cFaultCount;
+
 typedef struct {
-    void     *idf_dev_handle; /* Opaque i2c_master_dev_handle_t */
+    void     *idf_dev_handle;   /* Opaque i2c_master_dev_handle_t */
     I2cAddr7  addr;
-    uint32_t  nack_count;     /* Register transfers that failed (NACK / timeout) */
+    uint32_t  nack_count;       /* Register transfers that failed (NACK / timeout) */
+    uint8_t   injected_faults;  /* Bring-up only: next N transfers fail (A2.4 test) */
     bool      is_attached;
 } I2cDevice_Owned;
 
@@ -86,5 +89,10 @@ NODISCARD I2cBusError I2cDevice_read_reg8(
     DurationMs       timeout,
     I2cRegVal       *out_val
 );
+
+/* Bring-up fault injection (A2.4): the next `faults` register transfers on this
+ * device fail with I2C_BUS_ERR_NACK_OR_TIMEOUT without touching the bus.
+ * Only implemented when CONFIG_UHURA_I2C_FAULT_INJECTION is set (Kconfig). */
+void I2cDevice_inject_faults(I2cDevice_Owned *dev, I2cFaultCount faults);
 
 #endif /* UHURA_PLATFORM_ESP32_I2C_BUS_H */

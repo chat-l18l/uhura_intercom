@@ -3,6 +3,7 @@
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "esp_err.h"
+#include "sdkconfig.h"
 
 #include <string.h>
 
@@ -23,6 +24,27 @@ NODISCARD static int i2c_timeout_to_idf_ms(DurationMs timeout) {
     assert(timeout.ms <= UHURA_I2C_TIMEOUT_MAX_MS);
     return (int)timeout.ms;
 }
+
+/* Returns true (and consumes one) if a bring-up fault is pending on this device */
+NODISCARD static bool consume_injected_fault(I2cDevice_Owned *dev) {
+#if defined(CONFIG_UHURA_I2C_FAULT_INJECTION)
+    if (dev->injected_faults > 0U) {
+        dev->injected_faults = (uint8_t)(dev->injected_faults - 1U);
+        ++dev->nack_count;
+        return true;
+    }
+#else
+    (void)dev;
+#endif
+    return false;
+}
+
+#if defined(CONFIG_UHURA_I2C_FAULT_INJECTION)
+void I2cDevice_inject_faults(I2cDevice_Owned *dev, I2cFaultCount faults) {
+    assert(dev != NULL);
+    dev->injected_faults = faults.count;
+}
+#endif
 
 NODISCARD I2cBusError I2cBus_init(
     I2cBus_Owned          *ctx,
@@ -174,6 +196,10 @@ NODISCARD I2cBusError I2cDevice_write_reg8(
         return I2C_BUS_ERR_NOT_INITIALIZED;
     }
 
+    if (consume_injected_fault(dev)) {
+        return I2C_BUS_ERR_NACK_OR_TIMEOUT;
+    }
+
     const uint8_t payload[2] = { reg.reg, val.val };
     i2c_master_dev_handle_t handle = (i2c_master_dev_handle_t)dev->idf_dev_handle;
 
@@ -199,6 +225,10 @@ NODISCARD I2cBusError I2cDevice_read_reg8(
 
     if (!dev->is_attached || dev->idf_dev_handle == NULL) {
         return I2C_BUS_ERR_NOT_INITIALIZED;
+    }
+
+    if (consume_injected_fault(dev)) {
+        return I2C_BUS_ERR_NACK_OR_TIMEOUT;
     }
 
     const uint8_t reg_byte = reg.reg;

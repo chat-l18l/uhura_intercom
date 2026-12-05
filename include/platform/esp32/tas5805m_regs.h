@@ -50,6 +50,7 @@ enum {
     /* Control values, datasheet SLASEH5D §7.6.1 */
     TAS5805M_CTRL2_HIZ_DSP_ON    = 0x02U, /* DEVICE_CTRL_2: DIS_DSP=0, MUTE=0, Hi-Z */
     TAS5805M_CTRL2_PLAY          = 0x03U, /* DEVICE_CTRL_2: DIS_DSP=0, MUTE=0, PLAY */
+    TAS5805M_CTRL2_PLAY_MUTED    = 0x0BU, /* DEVICE_CTRL_2: DIS_DSP=0, MUTE=1, PLAY */
     TAS5805M_FAULT_CLEAR_ANALOG  = 0x80U, /* FAULT_CLEAR bit 7 (write-clear) */
     TAS5805M_ADR_PIN_FAULTZ      = 0x0BU, /* ADR_PIN_CONFIG 01011: ADR as FAULTZ output */
     TAS5805M_ADR_PIN_OUTPUT      = 0x01U, /* ADR_PIN_CTRL ADR_OE=1 (reset: input!) */
