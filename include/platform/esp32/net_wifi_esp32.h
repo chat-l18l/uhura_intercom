@@ -112,6 +112,9 @@ NODISCARD const char *WifiStation_security_name(WifiSecurity sec);
 /* Disconnect + stop the radio (before a factory reset or credential change) */
 void WifiStation_stop(WifiStation_Owned *ctx);
 
+/* Diagnostics: drop the association; the normal back-off logic reconnects */
+void WifiStation_force_reconnect(WifiStation_Owned *ctx);
+
 NODISCARD const char *WifiStation_state_name(WifiState state);
 
 #endif /* UHURA_PLATFORM_ESP32_NET_WIFI_H */

@@ -23,6 +23,11 @@
  *   5. IntercomCore_tick_frame(mic) -> speaker frame -> playback ring
  *   6. TX outbox -> unicast to every recipient's endpoint (Invariant #4)
  *   7. every 5 s: LAN_BEACON per kring to broadcast + multicast
+ * B4c Care-Listen (docs/DESIGN_CARE_LISTEN.md): the core opens the 30.0 s window
+ * only for a caller on THIS box's allow-list (Invariant #5). This adapter makes
+ * it visible ("MIC AAN" lines + countdown), measures far-field sensitivity, and
+ * lets the resident abort: SW4 during the window ends it AND answers ONLY the
+ * caller (never All-Call, so the rest of the kring never hears her).
  * Speaker loudness: IntercomCore scales PCM digitally (user volume and Care
  * emergency override, same as Linux/Windows); the TAS5805M stays fixed at the
  * supply ceiling, so USB-C power can never exceed -24 dB.
@@ -85,6 +90,53 @@ static void drain_capture(BringupTaskContext_Owned *ctx) {
             break;
         }
     }
+}
+
+NODISCARD static const char *duplex_name(DuplexState st) {
+    switch (st) {
+        case DUPLEX_STATE_LISTENING:     return "luisteren";
+        case DUPLEX_STATE_TRANSMITTING:  return "spreken";
+        case DUPLEX_STATE_HANGOVER:      return "nagalm";
+        case DUPLEX_STATE_AUTO_REPLY_TX: return "LUISTERVENSTER";
+        default:                         return "?";
+    }
+}
+
+/* AGC factor in hundredths (256 = 1.00x) */
+NODISCARD static uint32_t q8_to_centi(uint16_t q8) {
+    return ((uint32_t)q8 * 100U) / 256U;
+}
+
+static void reset_care_window(B4Intercom_Owned *ic) {
+    ic->window_mic_peak_db    = -(int16_t)PCM_METER_FLOOR_DB;
+    ic->window_mic_rms_min_db = 0;
+    ic->window_mic_rms_max_db = -(int16_t)PCM_METER_FLOOR_DB;
+    ic->window_agc_max_q8     = 0U;
+}
+
+/* Prints Care-Listen open/close transitions (the serial "MIC AAN" indicator) */
+static void track_care_state(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core) {
+    B4Intercom_Owned *ic = &ctx->rt->intercom;
+    const DuplexState st = DuplexGate_state(&core->duplex_gate);
+    if (st == ic->last_duplex) {
+        return;
+    }
+    const int64_t t = esp_timer_get_time();
+    if (st == DUPLEX_STATE_AUTO_REPLY_TX) {
+        ic->care_opened_us = t;
+        ic->care_listener  = core->authorized_listener;
+        const PeerInfo *pi = StationId_is_valid(ic->care_listener) ? &core->peers[ic->care_listener.id - 1U] : NULL;
+        printf("\n[B4 CARE] *** MIC AAN *** welzijnsoproep van #%u \"%s\" (%s): 30,0 s luistervenster OPEN,\n"
+               "          speaker uit, far-field AGC tot +24 dB, audio ALLEEN naar deze beller. SW4/[x] = afbreken.\n",
+               (unsigned)ic->care_listener.id, (pi != NULL) ? pi->name : "?",
+               (pi != NULL) ? CryptoIdentity_format_node_code(pi->node_id).chars : "?");
+    } else if (ic->last_duplex == DUPLEX_STATE_AUTO_REPLY_TX) {
+        const int64_t open_ms = (t - ic->care_opened_us) / 1000;
+        printf("[B4 CARE] *** MIC UIT *** luistervenster DICHT na %" PRId64 ".%02" PRId64 " s -> %s\n",
+               open_ms / 1000, (open_ms % 1000) / 10, duplex_name(st));
+        ic->care_listener = (StationId){ .id = 0U };
+    }
+    ic->last_duplex = st;
 }
 
 static void push_speaker(BringupTaskContext_Owned *ctx, PcmFrame_Owned *frame) {
@@ -196,7 +248,8 @@ void BringupB4_intercom_print_menu(void) {
     printf("=== STAP B4b INTERCOM ACTIEF ===============================================\n");
     printf("  SW4 ingedrukt houden = spreken naar het doel (standaard ALLEN)\n");
     printf("  [0] iedereen   [1]-[9] post aan/uit als doel   [p] posten   [+]/[-] volume\n");
-    printf("  [i] info   [F] fabrieksreset   [t] intercom stoppen (terug naar testmenu)\n");
+    printf("  [x] luistervenster afbreken   [i] info   [F] fabrieksreset   [t] intercom stoppen\n");
+    printf("  Tests: [R] Wi-Fi verbreken+herstel meten   [N] NVS-write tijdens audio meten\n");
     printf("============================================================================\n");
 }
 
@@ -244,6 +297,10 @@ NODISCARD bool BringupB4_intercom_start(BringupTaskContext_Owned *ctx) {
     ic->window_rx_base     = NetUdp_stats(&ic->net).audio_rx;
     ic->window_spk_peak_db = -(int16_t)PCM_METER_FLOOR_DB;
     ic->window_heard       = 0U;
+    ic->last_duplex        = DUPLEX_STATE_LISTENING;
+    ic->care_listener      = (StationId){ .id = 0U };
+    ic->wifi_test_started_us = 0;
+    reset_care_window(ic);
 
     const NodeConfig_Owned *cfg = &rt->identity.config;
     KringKeyring_init(&ic->keyring);
@@ -329,14 +386,29 @@ void BringupB4_intercom_iteration(BringupTaskContext_Owned *ctx) {
     const int64_t t0 = esp_timer_get_time();
     const MonotonicTimeUs now = now_us();
 
-    NetUdp_on_link(&ic->net, WifiStation_status(&ctx->rt->wifi));
+    const WifiStatus link = WifiStation_status(&ctx->rt->wifi);
+    NetUdp_on_link(&ic->net, link);
+    if (ic->wifi_test_started_us != 0 && link.state == WIFI_STATE_CONNECTED &&
+        (t0 - ic->wifi_test_started_us) > 200000) {
+        printf("[B4 TEST R] Wi-Fi weer VERBONDEN na %" PRId64 " ms (multicast opnieuw aangemeld: %" PRIu32 "x totaal)\n",
+               (t0 - ic->wifi_test_started_us) / 1000, ic->net.stats.mcast_joins);
+        ic->wifi_test_started_us = 0;
+    }
     handle_discovery(ctx, core, now);
     handle_audio_rx(ctx, core, now);
 
     const PttButtonState btn = BoardSafeBoot_read_onboard_ptt(&ctx->rt->safe_boot, ctx->board);
     if (btn != ic->ptt) {
         ic->ptt = btn;
-        if (btn == PTT_PRESSED && ic->all_call) {
+        if (btn == PTT_PRESSED && DuplexGate_state(&core->duplex_gate) == DUPLEX_STATE_AUTO_REPLY_TX) {
+            /* Resident presses SW4 during the window: end it and answer ONLY the caller */
+            const StationId caller = core->authorized_listener;
+            IntercomCore_abort_care_listen(core);
+            IntercomCore_set_targets(core, TargetPeerMask_from_station(caller));
+            ic->all_call = false;
+            printf("[B4 CARE] SW4: luistervenster afgebroken, antwoord gaat ALLEEN naar #%u\n",
+                   (unsigned)caller.id);
+        } else if (btn == PTT_PRESSED && ic->all_call) {
             IntercomCore_set_targets(core, TargetPeerMask_all()); /* Everyone known right now */
         }
         IntercomCore_set_ptt_command(core, (PttCommandParams){ .button = btn, .call_kind = CALL_KIND_NORMAL_PTT });
@@ -345,8 +417,17 @@ void BringupB4_intercom_iteration(BringupTaskContext_Owned *ctx) {
         printf("\n");
     }
 
+    /* B4c: microphone level after the board pre-gain, before the core's AGC */
+    const PcmLevels mic_lv = PcmMeter_measure(PcmFrame_loan(&mic));
+    ic->window_mic_peak_db    = (mic_lv.peak.db > ic->window_mic_peak_db) ? mic_lv.peak.db : ic->window_mic_peak_db;
+    ic->window_mic_rms_min_db = (mic_lv.rms.db < ic->window_mic_rms_min_db) ? mic_lv.rms.db : ic->window_mic_rms_min_db;
+    ic->window_mic_rms_max_db = (mic_lv.rms.db > ic->window_mic_rms_max_db) ? mic_lv.rms.db : ic->window_mic_rms_max_db;
+
     PcmFrame_Owned spk;
     IntercomCore_tick_frame(core, (IntercomTickParams){ .mic_pcm = PcmFrame_loan(&mic), .now = now }, &spk);
+    ic->window_agc_max_q8 = (core->audio_dsp.agc_gain_q8 > ic->window_agc_max_q8)
+                                ? core->audio_dsp.agc_gain_q8 : ic->window_agc_max_q8;
+    track_care_state(ctx, core);
     /* Diagnostics: what does the speaker REALLY play, and whom does the core hear? */
     const DbfsLevel spk_peak = PcmMeter_measure(PcmFrame_loan(&spk)).peak;
     ic->window_spk_peak_db = (spk_peak.db > ic->window_spk_peak_db) ? spk_peak.db : ic->window_spk_peak_db;
@@ -396,6 +477,21 @@ void BringupB4_intercom_status(BringupTaskContext_Owned *ctx) {
            (ic->window_spk_peak_db > -60) ? " (GELUID)" : " (stil)");
     print_targets(false, (TargetPeerMask){ .bits = ic->window_heard });
     printf("\n");
+    const DuplexState dst = DuplexGate_state(&core->duplex_gate);
+    const uint32_t agc_c  = q8_to_centi(ic->window_agc_max_q8);
+    printf("           mic (na +%u dB pre-gain, voor AGC): piek %d | rms %d..%d dBFS | AGC max x%" PRIu32
+           ".%02" PRIu32 " (%s) | volume %u%% | %s",
+           (unsigned)ctx->board->mic_pre_gain.db, (int)ic->window_mic_peak_db,
+           (int)ic->window_mic_rms_min_db, (int)ic->window_mic_rms_max_db, agc_c / 100U, agc_c % 100U,
+           (core->audio_dsp.capture_mode == CAPTURE_MODE_FAR_FIELD_CARE) ? "far-field" : "normaal",
+           (unsigned)IntercomCore_effective_volume(core).pct, duplex_name(dst));
+    if (dst == DUPLEX_STATE_AUTO_REPLY_TX) {
+        const SlotCount left = DuplexGate_auto_reply_remaining(&core->duplex_gate);
+        printf(" nog %u.%02u s -> #%u", (unsigned)(left.count / 50U), (unsigned)((left.count % 50U) * 2U),
+               (unsigned)ic->care_listener.id);
+    }
+    printf("\n");
+    reset_care_window(ic);
     ic->window_rx_base     = ns.audio_rx;
     ic->window_spk_peak_db = -(int16_t)PCM_METER_FLOOR_DB;
     ic->window_heard       = 0U;
@@ -473,6 +569,37 @@ void BringupB4_intercom_handle_key(BringupTaskContext_Owned *ctx, B4Network_Owne
         case 't': case 'T':
             BringupB4_intercom_stop(ctx);
             return;
+        case 'x': case 'X':
+            if (DuplexGate_state(&core->duplex_gate) == DUPLEX_STATE_AUTO_REPLY_TX) {
+                IntercomCore_abort_care_listen(core);
+                printf("[B4 CARE] [x]: luistervenster lokaal afgebroken\n");
+            } else {
+                printf("  Geen luistervenster actief.\n");
+            }
+            return;
+        case 'R': {
+            ctx->rt->intercom.wifi_test_started_us = esp_timer_get_time();
+            printf("[B4 TEST R] Wi-Fi verbinding bewust verbroken; meet herstel...\n");
+            WifiStation_force_reconnect(&ctx->rt->wifi);
+            return;
+        }
+        case 'N': {
+            /* Invariant #3 measurement: a flash write stalls every task */
+            const AudioI2sStats a0 = AudioI2s_stats(&ctx->rt->audio_i2s);
+            const int64_t t_start = esp_timer_get_time();
+            uint32_t max_us = 0U;
+            const IdentityNvsError e = IdentityNvs_write_probe(20U, &max_us);
+            const int64_t total_us = esp_timer_get_time() - t_start;
+            vTaskDelay(pdMS_TO_TICKS(100U)); /* Let the audio task catch up before reading */
+            const AudioI2sStats a1 = AudioI2s_stats(&ctx->rt->audio_i2s);
+            printf("[B4 TEST N] 20x NVS-write tijdens audio: %s | totaal %" PRId64 " ms, langste write %" PRIu32
+                   " us\n           audio: stilteblokken +%" PRIu32 ", audio->stilte +%" PRIu32
+                   ", mic-overruns +%" PRIu32 ", I/O-fouten +%" PRIu32 "\n",
+                   IdentityNvs_error_text(e), total_us / 1000, max_us,
+                   a1.tx_silence_blocks - a0.tx_silence_blocks, a1.audio_to_silence - a0.audio_to_silence,
+                   a1.cap_overruns - a0.cap_overruns, a1.io_errors - a0.io_errors);
+            return;
+        }
         case 'i': case 'I': case 'F':
             (void)BringupB4_handle_key(ctx, b4, key);
             return;

@@ -68,6 +68,12 @@ NODISCARD NvsUsage IdentityNvs_usage(void);
  * verified blank. The caller must restart the chip afterwards. */
 NODISCARD IdentityNvsError IdentityNvs_factory_wipe(IdentityNvs_Owned *ctx);
 
+/* Diagnostics ONLY (B4c, Invariant #3 measurement): one deliberate NVS write +
+ * commit of a scratch key and its removal, ignoring the quiet-device rule, so
+ * the audio gap caused by a flash write can be measured. Returns the longest
+ * single write+commit in microseconds via *out_max_us. */
+NODISCARD IdentityNvsError IdentityNvs_write_probe(uint32_t rounds, uint32_t *out_max_us);
+
 NODISCARD const char *IdentityNvs_error_text(IdentityNvsError err);
 
 #endif /* UHURA_PLATFORM_ESP32_IDENTITY_NVS_H */

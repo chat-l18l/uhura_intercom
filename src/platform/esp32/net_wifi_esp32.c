@@ -284,3 +284,12 @@ NODISCARD const char *WifiStation_security_name(WifiSecurity sec) {
         default:                  return "ANDERS";
     }
 }
+
+void WifiStation_force_reconnect(WifiStation_Owned *ctx) {
+    assert(ctx != NULL);
+    if (!ctx->is_initialized || !ctx->driver_started) {
+        return;
+    }
+    /* State stays non-OFF, so the DISCONNECTED event moves to BACKOFF -> retry */
+    (void)esp_wifi_disconnect();
+}

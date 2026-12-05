@@ -66,6 +66,15 @@ typedef struct {
     uint32_t           window_rx_base;  /* audio_rx at the start of the 5 s window */
     int16_t            window_spk_peak_db; /* Loudest speaker frame in the window (dBFS) */
     uint16_t           window_heard;    /* OR of IntercomCore_audible_talkers in the window */
+    /* Step B4c: Care-Listen visibility & far-field sensitivity measurements */
+    DuplexState        last_duplex;
+    int64_t            care_opened_us;
+    StationId          care_listener;
+    int16_t            window_mic_peak_db;    /* Mic after board pre-gain, BEFORE AGC */
+    int16_t            window_mic_rms_min_db; /* Quietest frame = noise floor estimate */
+    int16_t            window_mic_rms_max_db;
+    uint16_t           window_agc_max_q8;     /* 256 = x1.0 (0 dB), 4096 = x16 (+24 dB) */
+    int64_t            wifi_test_started_us;  /* [R] reconnect test, 0 = idle */
     bool               active;
 } B4Intercom_Owned;
 

@@ -3,6 +3,7 @@
 #include "bootloader_random.h"
 #include "esp_partition.h"
 #include "esp_random.h"
+#include "esp_timer.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -261,4 +262,34 @@ NODISCARD const char *IdentityNvs_error_text(IdentityNvsError err) {
         case IDENTITY_NVS_ERR_WIPE_VERIFY:  return "VERIFICATIE MISLUKT: partitie niet leeg";
         default:                            return "?";
     }
+}
+
+NODISCARD IdentityNvsError IdentityNvs_write_probe(uint32_t rounds, uint32_t *out_max_us) {
+    assert(out_max_us != NULL);
+    assert(rounds > 0U && rounds <= 64U);
+    *out_max_us = 0U;
+    nvs_handle_t h = 0U;
+    if (nvs_open(k_namespace, NVS_READWRITE, &h) != ESP_OK) {
+        return IDENTITY_NVS_ERR_OPEN;
+    }
+    IdentityNvsError result = IDENTITY_NVS_OK;
+    uint8_t blob[64];
+    for (uint32_t r = 0U; r < rounds; ++r) {
+        memset(blob, (int)(r & 0xFFU), sizeof(blob)); /* New value each round: real flash write */
+        const int64_t t0 = esp_timer_get_time();
+        esp_err_t err = nvs_set_blob(h, "diag_probe", blob, sizeof(blob));
+        if (err == ESP_OK) {
+            err = nvs_commit(h);
+        }
+        const uint32_t dt = (uint32_t)(esp_timer_get_time() - t0);
+        *out_max_us = (dt > *out_max_us) ? dt : *out_max_us;
+        if (err != ESP_OK) {
+            result = IDENTITY_NVS_ERR_WRITE;
+            break;
+        }
+    }
+    (void)nvs_erase_key(h, "diag_probe");
+    (void)nvs_commit(h);
+    nvs_close(h);
+    return result;
 }
