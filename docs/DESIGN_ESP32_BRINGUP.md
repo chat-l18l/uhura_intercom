@@ -1,8 +1,9 @@
 # Ontwerp: Multi-Board ESP32 Architectuur & Stapsgewijze Hardware Bring-up (`Fase 2b`)
 
-> **Actuele Status (2026-12-04 — Gepauzeerd na 100% geslaagde Stap B1):**
+> **Actuele Status (2026-12-05 — Stap B2a ✅ geslaagd op hardware, volgende: Stap B2b):**
 > - **Voltooid (`Stap B1 ✅`):** Multi-board ESP-IDF v6.1 architectuur (`firmware/esp32/` + `src/platform/esp32/`), zero-VLA/zero-`malloc` Fixed-Point `Opus 1.5.2` + *Monocypher* integratie, `VDD_ADC` (`GPIO36`) USB-C voedingsbewaking en real-time `20 ms` benchmark zijn **op het fysieke Sonocotta Louder-ESP32 H9 board (`COM8`) geflasht en 100% geslaagd** (`RX: 3,48 ms / 17,3%`, `TX: 11,96 ms / 59,7%`, `203 KB` vrije DMA-SRAM, `3,38 MB` vrije PSRAM).
-> - **Volgende stap bij hervatten (`Stap B2`):** Zie [§5 Direct Hervatten bij Stap B2](#5-actuele-status--exacte-hervat-gids-van-stap-b1--naar-stap-b2) onderaan dit document (`i2c_bus_esp32.c` I²C-scan op `GPIO21`/`27` + `audio_i2s_esp32.c` + `amp_tas5805m.c` klok-vóór-`PDN#` + pop-vrije UHURA-chime).
+> - **Stap B2a ✅ (2026-12-05):** I²S0 full-duplex klok (APLL, `auto_clear`) loopt vóór `PDN#`, `TAS5805M` gevonden op **`0x2D`**, `DIE_ID = 0x00`, reset-defaults bevestigd, `DEEP SLEEP`, nul faults, en **bewezen dat `GPIO33` (`PDN#`) de chip echt uitschakelt**. Zie [Stap B2a resultaten](#stap-b2a--resultaten-op-hardware-2026-12-05).
+> - **Volgende stap bij hervatten (`Stap B2b`):** Hi-Z → volume (USB-C cap) → `FAULT_CLEAR` → Play + `1,0 s` `440 Hz` toon.
 
 Dit document specificeert de modulaire **Multi-Board ESP32-architectuur** (`firmware/esp32/` + `src/platform/esp32/`) en het veilige, **stapsgewijze bring-up plan (`Stap B1 t/m B4`)** voor het UHURA-intercomsysteem.
 
@@ -52,7 +53,7 @@ sequenceDiagram
     MCU->>MCU: Wacht 10 ms (stabiele BCLK/LRCLK)
     MCU->>AMP: 2. Zet GPIO33 (PDN#) -> HIGH
     MCU->>MCU: Wacht 15 ms (t_startup >= 5 ms, ADR/FAULT# strap sample)
-    MCU->>AMP: 3. I2C Scan & Verify (0x2C..0x2F), lees DIE_ID (0x67)
+    MCU->>AMP: 3. I2C Scan & Verify (0x2C..0x2F; H9 = 0x2D), lees DIE_ID (0x67) = 0x00
     MCU->>AMP: 4. Book 0 / Page 0 -> RESET_CTRL (0x01) = 0x11 (DSP + Reg reset), wacht 5 ms
     MCU->>AMP: 5. DEVICE_CTRL_2 (0x03) = 0x02 (Hi-Z) + veilige DIG_VOL_CTL (0x4C)
     MCU->>AMP: 6. FAULT_CLEAR (0x78) = 0x80 (wis opstart-klokvlaggen)
@@ -251,6 +252,28 @@ We bouwen en flashen de **Louder-ESP32 H9** in **vier kleine, afzonderlijk verif
   - `A2.4`: Loskoppelen/simuleren van een I²C-fout veroorzaakt **géén rebootlus**, maar logt de fout en houdt de versterker veilig gemute.
 
 ---
+
+#### Stap B2 — Opgesplitst in drie hardware-verifieerbare substappen
+- **B2a — Klok, I²C-scan & registers uitlezen (speaker blijft stil):** `i2c_bus_esp32.c`, `audio_i2s_esp32.c` (`AudioI2s_Owned`, I2S0 TX+RX samen aangemaakt, APLL, `auto_clear`, `audio_io_task` op Core 1 met `8 KB` SRAM-stack), `amp_tas5805m.c` (alleen `PDN#` → `DEEP SLEEP` + uitlezen), `bringup_b2_esp32.c`. Pure registerlogica in `tas5805m_regs.h` (header-only, host-getest in `tests/test_tas5805m_regs.c`).
+- **B2b — Play & `440 Hz`:** `RESET_CTRL` → Hi-Z (DSP aan) → volume via `PowerSense`-cap (`demping_halve_dB = (100 − pct) × 64 / 100`, `0 %` = `0xFF` mute) → ≥ 5 ms → `FAULT_CLEAR` → Play.
+- **B2c — Chime, UART-menu & fouttest:** pure `ToneSynth_Owned` in `core/` met 5 ms fades, `SW4`, en toetsdoorvoer in `flash_com.ps1` (die leest nu alleen).
+- **Stap wisselen:** `pixi run esp-stage-louder B2` (zet de Kconfig-keuze in de bestaande build-`sdkconfig`; `sdkconfig.defaults` overschrijft een bestaande sdkconfig niet).
+
+#### Stap B2a — Resultaten op hardware (2026-12-05)
+| Check | Gemeten op Louder-ESP32 H9 (`COM8`) |
+|---|---|
+| Voeding | `4.970 mV` → USB-C |
+| I²S0 klok + DMA | Na 200 ms: TX 10 / RX 9 blokken, 0 I/O-fouten; live stabiel (`TX=RX`, `err=0`) |
+| I²C-scan na `PDN#` hoog | Eén apparaat: **`0x2D`** (= board-profiel) |
+| `DIE_ID (0x67)` | **`0x00`** (niet `0x95`, dat is de `TAS5825M`; `TAS5806MD`-datablad: reset `0h`) |
+| Reset-defaults | `DEVICE_CTRL_2 = 0x10`, `SAP_CTRL1 = 0x02` (I²S, 24-bit), `DIG_VOL_CTL = 0x30` (0 dB) |
+| `POWER_STATE (0x68)` | `0x00` = `DEEP SLEEP` |
+| `BCK_MON (0x38)` | `0x40` = 64 → de chip ziet de `64×fs` BCLK |
+| Faults | `CHAN_FAULT`, `GLOBAL_FAULT1/2`, `OT_WARNING` = `0x00`; `AMP_FAULT#` hoog |
+| **`PDN#`-bewijs** | Marker `0x31` in `DIG_VOL` → `PDN#` 15 ms laag (chip **NACKt** dan) → hoog → `0x30`: `GPIO33` reset/schakelt de chip echt uit (basis voor A2.4) |
+| **Hoorbaar (A2.1, deel 1)** | Speaker op `U10`/`U11`: **geen plop of ruis** bij flashen, opstarten en `PDN#` hoog (bevestigd door gebruiker) |
+
+**Open observatie:** bij de eerste scan na boot (`PDN#` al ~800 ms laag via `BoardSafeBoot` + `R9`) ACKt `0x2D` tóch, terwijl de chip 15 ms na een `PDN#`-puls níet ACKt. Niet veiligheidskritisch (de registerreset is bewezen), wel nog onverklaard; een meting van ACK vs. tijd na `PDN#` laag kan dit ophelderen.
 
 ### Stap B3 — Audio-Capture (`I2S_DAT_IN` óf Synthetische TX-Toon) & Knoppen (`SW4` / `MCP23017`)
 - **Hardware nodig:** Zelfde opstelling als Stap B2; werkt **zowel zónder microfoonmodule** (via synthetische TX-modus + `SW4` knop) als **mét** een ingeprikte `ICS-43434`/`INMP441` module op `U7`/`U8` en/of `MCP23017` op I²C!

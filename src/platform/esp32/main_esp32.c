@@ -1,9 +1,5 @@
 #include "core/crypto_identity.h"
-#include "core/intercom_core.h"
-#include "core/spsc_pcm_ring.h"
-#include "core/switchboard_client.h"
-#include "platform/esp32/board_profile.h"
-#include "platform/esp32/power_sense_esp32.h"
+#include "platform/esp32/bringup_esp32.h"
 
 #include "driver/gpio.h"
 #include "esp_attr.h"
@@ -17,6 +13,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "sdkconfig.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -33,44 +30,23 @@
  * ========================================================================= */
 
 enum {
-    BRINGUP_CORE_TASK_STACK_BYTES = 32768U, /* 32 KB internal SRAM stack (0 heap malloc!) */
-    BRINGUP_BENCH_FRAMES          = 50U,    /* 50 * 20 ms = 1.0 second full speech test */
-    BRINGUP_POLL_PERIOD_MS        = 20U,
-    BRINGUP_STATUS_TICKS          = 250U    /* 250 * 20 ms = every 5.0 seconds */
+    BRINGUP_BENCH_FRAMES = 50U /* 50 * 20 ms = 1.0 second full speech test */
 };
 
-typedef struct {
-    SpscPcmRing_Owned capture_ring;
-    SpscPcmRing_Owned playback_ring;
-    PcmFrame_Owned    synth_tx_frame;
-    PcmFrame_Owned    speaker_out_frame;
-} EspSramAudioArena_Owned;
-
-typedef struct {
-    IntercomCore_Owned      primary_core;
-    IntercomCore_Owned      loopback_peer_core; /* Used in Step B1 on-chip loopback proof */
-    SwitchboardClient_Owned sb_client;
-} EspPsramAppArena_Owned;
-
-typedef struct {
-    BoardSafeBoot_Owned safe_boot;
-    PowerSense_Owned    power_sense;
-    StaticTask_t        core_task_tcb;
-    StackType_t         core_task_stack[BRINGUP_CORE_TASK_STACK_BYTES / sizeof(StackType_t)];
-} EspInternalRuntime_Owned;
+/* Single compile-time stage switch (Kconfig UHURA_BRINGUP_STAGE). Both stage
+ * paths are always compiled so B1 never bit-rots while B2+ is active. */
+static const bool k_stage_b2_sound_chip =
+#if defined(CONFIG_UHURA_STAGE_B2_SOUND_CHIP)
+    true;
+#else
+    false;
+#endif
 
 /* Top-level arenas: unannotated static lands in internal SRAM (.dram0.bss, 0 Flash cost!),
  * while EXT_RAM_BSS_ATTR places the large ~606 KB core arena in mapped PSRAM (0x3F800000). */
 static EspSramAudioArena_Owned            s_sram_audio;
 static EspInternalRuntime_Owned           s_internal_rt;
 EXT_RAM_BSS_ATTR static EspPsramAppArena_Owned s_psram_app;
-
-typedef struct {
-    EspSramAudioArena_Owned  *sram_audio;
-    EspInternalRuntime_Owned *rt;
-    EspPsramAppArena_Owned   *psram_app;
-    const BoardDescriptor    *board;
-} BringupTaskContext_Owned;
 
 static BringupTaskContext_Owned s_task_ctx;
 
@@ -389,6 +365,10 @@ static void run_step_b1_diagnostics(BringupTaskContext_Owned *ctx) {
 static void bringup_core_task(void *arg) {
     BringupTaskContext_Owned *ctx = (BringupTaskContext_Owned *)arg;
     assert(ctx != NULL);
+
+    if (k_stage_b2_sound_chip) {
+        BringupB2_run(ctx); /* Never returns */
+    }
 
     run_step_b1_diagnostics(ctx);
 
