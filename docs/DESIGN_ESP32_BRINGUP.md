@@ -485,6 +485,21 @@ Gescript getest met `flash_com.ps1 -SendKeys "c4c4-4+m4mfx4r4c"` op `COM8`:
 - interne heap 63 KB;
 - `[t]`/`[T]` stoppen en starten zonder reboot.
 
+**Tegenpost-test met antenne (2026-12-05):**
+- **A4.1:** de ESP32 vindt `LaptopEdwin` (Windows, 192.168.2.12) en `KP300` (192.168.2.100) binnen seconden na verbinden. De gebruiker bevestigt dat `LouderESP32` op Windows en Linux in beeld komt.
+- **A4.3 (SW4 → Windows/Linux):** 1.740 versleutelde pakketten, 0 fouten, hoorbaar.
+  - CPU tijdens zenden naar 2 posten: gemiddeld 6–12 ms, piek **15,7 ms** per 20 ms-frame.
+  - 0 overruns; de audio-DMA liep gelijk op (TX = RX).
+- **Eenmalige CPU-piek** van 44–54 ms bij het vinden van een nieuwe post (X25519-sessiesleutel). De microfoonbuffer vangt dat op.
+- **Vondst: unicast-ontvangst liep vast door A-MPDU.** Het aantal ontvangen pakketten op poort 4711 bleef 300 s lang op **15** staan. Gerichte spraak en heartbeats van de posten kwamen dus niet binnen, terwijl broadcast-bakens wel bleven aankomen en zenden gewoon werkte.
+  - Verklaring: een vastgelopen herordenbuffer van een A-MPDU Block-Ack-sessie (`<ba-add> tid:6/tid:0` direct na verbinden), bij −90 dBm op een hotspot-achtig AP (lokaal beheerde BSSID).
+  - Oplossing: **`CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=n`**. Spraakpakketten zijn ongeveer 130 B, dus aggregatie levert niets op.
+  - Resultaat: **2.560 pakketten in 70 s (ongeveer 50 per seconde)**, speaker-piek tot −26 dBFS, de ESP32 "hoort #2".
+  - De statusregel toont nu ook "rx deze 5 s", "speaker-piek" en "hoort", zodat "hoorbaar" objectief te meten is.
+- **Les:** het gehoor van de tester alleen was niet genoeg. Er stond een tweede ontvanger (`KP300`) in de buurt. Daarom meten we nu wat de ESP32-speaker werkelijk afspeelt.
+
+**Nog te bevestigen:** een gecontroleerde spraaktest Windows → ESP32 met de nieuwe meters, en de kwaliteit bij −90 dBm.
+
 **Nog te testen (A4.1–A4.3), vraagt eerst de externe antenne:**
 - `uhura.exe` op Windows (zelfde Wi-Fi, kring `thuis`) moet de ESP32 binnen 2 s na verbinden als post tonen;
 - spraak Windows → ESP32 helder;

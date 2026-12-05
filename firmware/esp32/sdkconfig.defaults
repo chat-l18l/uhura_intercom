@@ -16,3 +16,8 @@ CONFIG_I2S_ISR_IRAM_SAFE=y
 CONFIG_ESP_WIFI_NVS_ENABLED=n
 # Never write RAM (with keys) to flash on a crash
 CONFIG_ESP_COREDUMP_ENABLE_TO_NONE=y
+# Step B4b finding: with a weak link (-90 dBm) / phone-hotspot AP, unicast RX to
+# the ESP32 stalled after the first packets while broadcast kept arriving
+# (stuck A-MPDU Block-Ack reorder window). Speech packets are tiny (~130 B):
+# aggregation brings nothing, robustness does. Re-test before changing back.
+CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=n

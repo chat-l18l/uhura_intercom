@@ -1,5 +1,6 @@
 #include "platform/esp32/bringup_esp32.h"
 
+#include "core/pcm_meter.h"
 #include "esp_heap_caps.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -240,6 +241,9 @@ NODISCARD bool BringupB4_intercom_start(BringupTaskContext_Owned *ctx) {
     /* IntercomCore masks targets with the peers it knows; All-Call is therefore a
      * mode of this adapter, re-applied at every PTT press (like Windows' [0]). */
     ic->all_call = true;
+    ic->window_rx_base     = NetUdp_stats(&ic->net).audio_rx;
+    ic->window_spk_peak_db = -(int16_t)PCM_METER_FLOOR_DB;
+    ic->window_heard       = 0U;
 
     const NodeConfig_Owned *cfg = &rt->identity.config;
     KringKeyring_init(&ic->keyring);
@@ -343,6 +347,10 @@ void BringupB4_intercom_iteration(BringupTaskContext_Owned *ctx) {
 
     PcmFrame_Owned spk;
     IntercomCore_tick_frame(core, (IntercomTickParams){ .mic_pcm = PcmFrame_loan(&mic), .now = now }, &spk);
+    /* Diagnostics: what does the speaker REALLY play, and whom does the core hear? */
+    const DbfsLevel spk_peak = PcmMeter_measure(PcmFrame_loan(&spk)).peak;
+    ic->window_spk_peak_db = (spk_peak.db > ic->window_spk_peak_db) ? spk_peak.db : ic->window_spk_peak_db;
+    ic->window_heard = (uint16_t)(ic->window_heard | IntercomCore_audible_talkers(core).bits);
     push_speaker(ctx, &spk);
     drain_tx(ctx, core);
 
@@ -378,11 +386,19 @@ void BringupB4_intercom_status(BringupTaskContext_Owned *ctx) {
     printf("[B4b %4" PRIu64 "s] Wi-Fi %s %d dBm | posten online %" PRIu32 " | audio rx %" PRIu32
            " tx %" PRIu32 " (fout %" PRIu32 ") | baken tx %" PRIu32 " rx %" PRIu32
            " | CPU gem %" PRIu64 " us piek %" PRIu64 " us | mic-overrun %" PRIu32
-           " stall %" PRIu32 " | spk-vol %" PRIu32 " | heap %u KB\n",
+           " stall %" PRIu32 " | spk-drop %" PRIu32 " | heap %u KB\n",
            now.us / 1000000ULL, WifiStation_state_name(ws.state), (int)ws.rssi.dbm, online,
            ns.audio_rx, ns.audio_tx, ns.audio_tx_errors, ns.beacon_tx, ns.beacon_rx,
            avg, ic->cpu_max_us, as.cap_overruns, ic->capture_stalls, ic->playback_full,
            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024U));
+    printf("           rx deze 5 s: %" PRIu32 " | speaker-piek %d dBFS%s | hoort: ",
+           ns.audio_rx - ic->window_rx_base, (int)ic->window_spk_peak_db,
+           (ic->window_spk_peak_db > -60) ? " (GELUID)" : " (stil)");
+    print_targets(false, (TargetPeerMask){ .bits = ic->window_heard });
+    printf("\n");
+    ic->window_rx_base     = ns.audio_rx;
+    ic->window_spk_peak_db = -(int16_t)PCM_METER_FLOOR_DB;
+    ic->window_heard       = 0U;
     ic->cpu_sum_us    = 0U;
     ic->cpu_max_us    = 0U;
     ic->window_frames = 0U;

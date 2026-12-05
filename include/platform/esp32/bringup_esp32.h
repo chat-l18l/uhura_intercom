@@ -63,6 +63,9 @@ typedef struct {
     uint32_t           window_frames;
     uint16_t           known_peers;     /* Bit per StationId already announced */
     bool               all_call;        /* PTT targets every peer known AT PRESS time */
+    uint32_t           window_rx_base;  /* audio_rx at the start of the 5 s window */
+    int16_t            window_spk_peak_db; /* Loudest speaker frame in the window (dBFS) */
+    uint16_t           window_heard;    /* OR of IntercomCore_audible_talkers in the window */
     bool               active;
 } B4Intercom_Owned;
 
