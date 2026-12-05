@@ -834,6 +834,7 @@ static void handle_key(BringupTaskContext_Owned *ctx, SoundSources_Owned *src, C
             }
             if (k_stage_b4_intercom) {
                 BringupB4_init(ctx, &b4);
+                BringupB5_init(ctx);
             }
             print_menu();
             if (k_stage_b3_capture) {
@@ -841,6 +842,7 @@ static void handle_key(BringupTaskContext_Owned *ctx, SoundSources_Owned *src, C
             }
             if (k_stage_b4_intercom) {
                 BringupB4_print_menu();
+                BringupB5_print_menu();
             }
         }
     } else {
@@ -882,9 +884,10 @@ static void handle_key(BringupTaskContext_Owned *ctx, SoundSources_Owned *src, C
                 (void)BringupB4_intercom_start(ctx);
             } else {
                 /* Most specific stage first: B4 owns [F] (wipe) before B2's [f] (status) */
-                const bool b4_done = b4.is_initialized && BringupB4_handle_key(ctx, &b4, key);
-                const bool b3_done = !b4_done && b3.is_initialized && BringupB3_handle_key(ctx, &b3, key);
-                if (!b4_done && !b3_done) {
+                const bool b5_done = BringupB5_handle_key(ctx, key);
+                const bool b4_done = !b5_done && b4.is_initialized && BringupB4_handle_key(ctx, &b4, key);
+                const bool b3_done = !b5_done && !b4_done && b3.is_initialized && BringupB3_handle_key(ctx, &b3, key);
+                if (!b5_done && !b4_done && !b3_done) {
                     handle_key(ctx, &sources, key);
                 }
                 if (key.ch == 'h' || key.ch == 'H' || key.ch == '?') {
@@ -893,12 +896,16 @@ static void handle_key(BringupTaskContext_Owned *ctx, SoundSources_Owned *src, C
                     }
                     if (b4.is_initialized) {
                         BringupB4_print_menu();
+                        BringupB5_print_menu();
                     }
                 }
             }
         }
         if (b4.is_initialized) {
             BringupB4_poll(ctx, &b4);
+        }
+        if (!intercom) {
+            BringupB5_poll(ctx); /* B5c moves the panel into the intercom loop */
         }
 
         ++tick_counter;

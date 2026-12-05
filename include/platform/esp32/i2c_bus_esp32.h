@@ -90,6 +90,25 @@ NODISCARD I2cBusError I2cDevice_read_reg8(
     I2cRegVal       *out_val
 );
 
+/* Burst access to consecutive registers (device auto-increments its register
+ * pointer, e.g. MCP23017 with IOCON.BANK = 0 and SEQOP = 0: A/B pairs).
+ * 1..UHURA_I2C_BURST_MAX_BYTES bytes, one bus transaction. */
+enum { UHURA_I2C_BURST_MAX_BYTES = 4U };
+
+NODISCARD I2cBusError I2cDevice_write_regs(
+    I2cDevice_Owned *dev,
+    I2cRegAddr       first,
+    ByteSlice_Loaned data,
+    DurationMs       timeout
+);
+
+NODISCARD I2cBusError I2cDevice_read_regs(
+    I2cDevice_Owned    *dev,
+    I2cRegAddr          first,
+    ByteSliceMut_Loaned out, /* Reads exactly out.capacity bytes (zeroed on error) */
+    DurationMs          timeout
+);
+
 /* Bring-up fault injection (A2.4): the next `faults` register transfers on this
  * device fail with I2C_BUS_ERR_NACK_OR_TIMEOUT without touching the bus.
  * Only implemented when CONFIG_UHURA_I2C_FAULT_INJECTION is set (Kconfig). */

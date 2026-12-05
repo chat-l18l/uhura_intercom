@@ -251,3 +251,64 @@ NODISCARD I2cBusError I2cDevice_read_reg8(
     out_val->val = rx_byte;
     return I2C_BUS_OK;
 }
+
+NODISCARD I2cBusError I2cDevice_write_regs(
+    I2cDevice_Owned *dev,
+    I2cRegAddr       first,
+    ByteSlice_Loaned data,
+    DurationMs       timeout
+) {
+    assert(dev != NULL);
+    assert(data.data != NULL);
+    if ((data.len == 0U) || (data.len > UHURA_I2C_BURST_MAX_BYTES)) {
+        return I2C_BUS_ERR_INVALID_ARG;
+    }
+    if (!dev->is_attached || dev->idf_dev_handle == NULL) {
+        return I2C_BUS_ERR_NOT_INITIALIZED;
+    }
+    if (consume_injected_fault(dev)) {
+        return I2C_BUS_ERR_NACK_OR_TIMEOUT;
+    }
+
+    uint8_t payload[1U + UHURA_I2C_BURST_MAX_BYTES];
+    payload[0] = first.reg;
+    memcpy(&payload[1], data.data, data.len);
+    i2c_master_dev_handle_t handle = (i2c_master_dev_handle_t)dev->idf_dev_handle;
+
+    const esp_err_t err = i2c_master_transmit(handle, payload, 1U + data.len, i2c_timeout_to_idf_ms(timeout));
+    if (err != ESP_OK) {
+        ++dev->nack_count;
+        return I2C_BUS_ERR_NACK_OR_TIMEOUT;
+    }
+    return I2C_BUS_OK;
+}
+
+NODISCARD I2cBusError I2cDevice_read_regs(
+    I2cDevice_Owned    *dev,
+    I2cRegAddr          first,
+    ByteSliceMut_Loaned out,
+    DurationMs          timeout
+) {
+    assert(dev != NULL);
+    assert(out.data != NULL);
+    if ((out.capacity == 0U) || (out.capacity > UHURA_I2C_BURST_MAX_BYTES)) {
+        return I2C_BUS_ERR_INVALID_ARG;
+    }
+    memset(out.data, 0, out.capacity);
+    if (!dev->is_attached || dev->idf_dev_handle == NULL) {
+        return I2C_BUS_ERR_NOT_INITIALIZED;
+    }
+    if (consume_injected_fault(dev)) {
+        return I2C_BUS_ERR_NACK_OR_TIMEOUT;
+    }
+
+    const uint8_t reg_byte = first.reg;
+    i2c_master_dev_handle_t handle = (i2c_master_dev_handle_t)dev->idf_dev_handle;
+    const esp_err_t err = i2c_master_transmit_receive(
+        handle, &reg_byte, sizeof(reg_byte), out.data, out.capacity, i2c_timeout_to_idf_ms(timeout));
+    if (err != ESP_OK) {
+        ++dev->nack_count;
+        return I2C_BUS_ERR_NACK_OR_TIMEOUT;
+    }
+    return I2C_BUS_OK;
+}

@@ -18,6 +18,8 @@ idf_component_register(
         "${UHURA_ROOT}/src/platform/esp32/identity_nvs_esp32.c"
         "${UHURA_ROOT}/src/platform/esp32/net_wifi_esp32.c"
         "${UHURA_ROOT}/src/platform/esp32/net_udp_esp32.c"
+        "${UHURA_ROOT}/src/platform/esp32/expander_mcp23017_esp32.c"
+        "${UHURA_ROOT}/src/platform/esp32/led_strip_esp32.c"
     INCLUDE_DIRS
         "${UHURA_ROOT}/include"
     REQUIRES
@@ -25,6 +27,7 @@ idf_component_register(
         esp_driver_gpio
         esp_driver_i2c
         esp_driver_i2s
+        esp_driver_rmt
         esp_driver_uart
         nvs_flash
         esp_partition

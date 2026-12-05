@@ -7,6 +7,7 @@ idf_component_register(
         "${UHURA_ROOT}/src/platform/esp32/bringup_b3_capture.c"
         "${UHURA_ROOT}/src/platform/esp32/bringup_b4_network.c"
         "${UHURA_ROOT}/src/platform/esp32/bringup_b4_intercom.c"
+        "${UHURA_ROOT}/src/platform/esp32/bringup_b5_panel.c"
     INCLUDE_DIRS
         "${UHURA_ROOT}/include"
     REQUIRES

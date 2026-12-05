@@ -2,6 +2,8 @@
 #define UHURA_PLATFORM_ESP32_BOARD_PROFILE_H
 
 #include "core/duplex_gate.h"
+#include "core/panel_leds.h"
+#include "core/panel_map.h"
 #include "core/types.h"
 
 /* =========================================================================
@@ -86,6 +88,18 @@ typedef struct {
     OptGpioPin          eth_spi_cs_pin;     /* Driven HIGH in idle so W5500 SPI stays quiet */
     OptGpioPin          eth_rst_pin;        /* Driven HIGH (deasserted) or defined idle state */
     bool                forbid_gpio16_17;   /* True on ESP32-WROVER-IE (internal 3.3V Quad PSRAM) */
+
+    /* Step B5: optional button panel (MCP23017 on the shared I2C bus) */
+    const PanelPinMap     *panel_map;           /* NULL = board has no button panel */
+    I2cAddr7               panel_expander_addr; /* 0x20 with A0..A2 at GND */
+
+    /* Step B5: optional WS2812B status-LED chain */
+    OptGpioPin             led_strip_pin;       /* Data out (via 3.3 V -> 5 V level shifter) */
+    const PanelLedLayout  *led_layout;          /* NULL = no LED chain */
+    LedCurrentModel        led_current;         /* NOT in the WS2812B datasheet: measured value */
+    CurrentUa              led_budget_usb;      /* Chain budget on USB power */
+    CurrentUa              led_budget_dc;       /* Chain budget on barrel DC */
+    LedBrightness          led_brightness;      /* Default global brightness */
 } BoardDescriptor;
 
 /* Owned state proving safe pin parking has been applied at boot */

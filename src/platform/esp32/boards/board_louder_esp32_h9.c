@@ -17,6 +17,40 @@
  * - U5: USR-ES1 (W5500) SPI Ethernet: CS0=GPIO5, RST=GPIO14
  * ========================================================================= */
 
+/* -------------------------------------------------------------------------
+ * Step B5 bring-up panel (docs/DESIGN_ESP32_BRINGUP.md, "Stap B5"):
+ *   MCP23017 @ 0x20 (A0..A2 = GND, RESET 10k to 3V3, 4.7k SDA/SCL pull-ups)
+ *     GPA0..GPA4 = person buttons 1..5, GPA5 = "iedereen" (All-Call),
+ *     GPA7       = red MIC-ON LED (anode 470R to 3V3, active LOW; GPA7 is
+ *                  output only per DS20001952D). Spare pins: pulled-up inputs.
+ *   WS2812B chain on GPIO12 (header H2) via 74AHCT1G125, 5 V from USB:
+ *     LED 0 = network, LED 1..5 = person 1..5.
+ * ------------------------------------------------------------------------- */
+static const PanelPinMap k_louder_panel_map = {
+    .buttons = {
+        { .pin = { .index = 0U }, .role = PANEL_BUTTON_ROLE_PERSON,   .person_channel = 0U },
+        { .pin = { .index = 1U }, .role = PANEL_BUTTON_ROLE_PERSON,   .person_channel = 1U },
+        { .pin = { .index = 2U }, .role = PANEL_BUTTON_ROLE_PERSON,   .person_channel = 2U },
+        { .pin = { .index = 3U }, .role = PANEL_BUTTON_ROLE_PERSON,   .person_channel = 3U },
+        { .pin = { .index = 4U }, .role = PANEL_BUTTON_ROLE_PERSON,   .person_channel = 4U },
+        { .pin = { .index = 5U }, .role = PANEL_BUTTON_ROLE_ALL_CALL, .person_channel = 0U },
+    },
+    .button_count = 6U,
+    .mic_led_pin  = { .index = UHURA_EXPANDER_GPA7 }
+};
+
+static const PanelLedLayout k_louder_led_layout = {
+    .leds = {
+        { .role = PANEL_LED_ROLE_NETWORK, .person_channel = 0U },
+        { .role = PANEL_LED_ROLE_PERSON,  .person_channel = 0U },
+        { .role = PANEL_LED_ROLE_PERSON,  .person_channel = 1U },
+        { .role = PANEL_LED_ROLE_PERSON,  .person_channel = 2U },
+        { .role = PANEL_LED_ROLE_PERSON,  .person_channel = 3U },
+        { .role = PANEL_LED_ROLE_PERSON,  .person_channel = 4U },
+    },
+    .count = 6U
+};
+
 static const BoardDescriptor k_louder_esp32_h9_descriptor = {
     .id                             = BOARD_ID_SONOCOTTA_LOUDER_ESP32_H9,
     .name                           = "Sonocotta Louder-ESP32 (Rev H9)",
@@ -49,7 +83,21 @@ static const BoardDescriptor k_louder_esp32_h9_descriptor = {
     .onboard_ptt_pin                = { .pin = 0 },       /* SW4 tactile switch */
     .eth_spi_cs_pin                 = { .pin = 5 },       /* W5500 nSS -> drive HIGH in idle */
     .eth_rst_pin                    = { .pin = 14 },      /* W5500 nRESET */
-    .forbid_gpio16_17               = true                /* WROVER-IE internal PSRAM pins */
+    .forbid_gpio16_17               = true,               /* WROVER-IE internal PSRAM pins */
+
+    .panel_map                      = &k_louder_panel_map,
+    .panel_expander_addr            = { .addr7 = 0x20U },
+
+    .led_strip_pin                  = { .pin = 12 },      /* H2 header. Strapping pin MTDI: the
+                                                           * internal pull-down keeps it LOW at
+                                                           * boot (3.3 V flash), shifter input is
+                                                           * high-Z, so this is boot-safe */
+    .led_layout                     = &k_louder_led_layout,
+    .led_current                    = { .per_channel_full  = { .ua = 20000U },  /* ASSUMPTION, */
+                                        .quiescent_per_led = { .ua = 1000U } }, /* measure in B5b */
+    .led_budget_usb                 = { .ua = 60000U },   /* Amp + Wi-Fi already load USB VBUS */
+    .led_budget_dc                  = { .ua = 300000U },
+    .led_brightness                 = { .level = 64U }    /* 25 %: readable, not glaring at night */
 };
 
 /* Compile-time proof that Louder-ESP32 H9 never touches internal PSRAM pins 16 & 17 */

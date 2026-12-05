@@ -1,6 +1,6 @@
 # Ontwerp: Multi-Board ESP32 Architectuur & Stapsgewijze Hardware Bring-up (`Fase 2b`)
 
-> **Actuele Status (2026-12-05 — B2 ✅, B3 ✅, B4 ✅ (identiteit, Wi-Fi, live intercom, welzijnsoproep A4.4); B5a ✅ (core knoppenpaneel + WS2812-LEDs), B5b volgt na het solderen):**
+> **Actuele Status (2026-12-05 — B2 ✅, B3 ✅, B4 ✅ (identiteit, Wi-Fi, live intercom, welzijnsoproep A4.4); B5a ✅ (core knoppenpaneel + WS2812-LEDs), B5b gebouwd en zonder paneel getest; hardwaretest A5.1–A5.4 volgt na het solderen):**
 > - **Voltooid (`Stap B1 ✅`):** Multi-board ESP-IDF v6.1 architectuur (`firmware/esp32/` + `src/platform/esp32/`), zero-VLA/zero-`malloc` Fixed-Point `Opus 1.5.2` + *Monocypher* integratie, `VDD_ADC` (`GPIO36`) USB-C voedingsbewaking en real-time `20 ms` benchmark zijn **op het fysieke Sonocotta Louder-ESP32 H9 board (`COM8`) geflasht en 100% geslaagd** (`RX: 3,48 ms / 17,3%`, `TX: 11,96 ms / 59,7%`, `203 KB` vrije DMA-SRAM, `3,38 MB` vrije PSRAM).
 > - **Stap B2a ✅ (2026-12-05):** I²S0 full-duplex klok (APLL, `auto_clear`) loopt vóór `PDN#`, `TAS5805M` gevonden op **`0x2D`**, `DIE_ID = 0x00`, reset-defaults bevestigd, `DEEP SLEEP`, nul faults, en **bewezen dat `GPIO33` (`PDN#`) de chip echt uitschakelt**. Zie [Stap B2a resultaten](#stap-b2a--resultaten-op-hardware-2026-12-05).
 > - **Stap B2b ✅ (2026-12-05):** datasheet-conforme start (§7.5.3.1: Hi-Z → 5 ms → FAULTZ-pin → volume → `FAULT_CLEAR` → Play), `POWER_STATE = PLAY`, `FS_MON` 48 kHz, BCLK-ratio 64, `DIG_VOL 0x60` (−24 dB USB-C-plafond), 0 faults, eerste `440 Hz`-toon als 50/50 blokken zonder onderbreking. Zie [Stap B2b resultaten](#stap-b2b--resultaten-op-hardware-2026-12-05).
@@ -673,6 +673,44 @@ Waarom rood apart: het privacylampje mag nooit liegen. Een WS2812-keten is serie
   - ESP32-firmware bouwt met `-Wsign-conversion`, zonder waarschuwingen.
 - **Vondst door de property-test:** deling door nul in het stroomplafond, bij een donkere keten met een budget onder de ruststroom. Opgelost: dan is er niets te schalen.
 - De dubbele bronregels in `firmware/esp32/components/uhura_core/CMakeLists.txt` zijn opgeruimd.
+
+#### Stap B5b — Uitvoering (2026-12-05, gebouwd vóór het solderen)
+**Nieuw (platform):**
+- `expander_mcp23017_esp32.c`: `Mcp23017_Owned` op de gedeelde `I2cBus_Owned`.
+  - Registeradressen uit tabel 3-1 (BANK = 0): IODIR 00h, IPOL 02h, GPINTEN 04h, IOCON 0Ah, GPPU 0Ch, GPIO 12h, OLAT 14h. Elk A/B-paar gaat in één burst van 2 bytes.
+  - Init: `IOCON = 0x00` → OLAT (alles uit) → GPPU → IPOL = 0 → GPINTEN = 0 → IODIR, daarna IODIR teruglezen.
+  - `Mcp23017_check()` (elke seconde) stelt de chip opnieuw in na een reset en behoudt daarbij de stand van de rode LED.
+- `i2c_bus_esp32.c`: `I2cDevice_write_regs` / `I2cDevice_read_regs` (burst, max. 4 bytes).
+- `led_strip_esp32.c`: `LedStrip_Owned` op één RMT-kanaal van 20 MHz.
+  - T0H 8 / T0L 17 / T1H 16 / T1L 9 ticks, dus exact 0,40 / 0,85 / 0,80 / 0,45 µs (static_asserts).
+  - Het RMT-geheugen is groot genoeg voor het hele frame, en er zit ≥ 300 µs reset tussen frames.
+- `bringup_b5_panel.c`:
+  - **boot:** detectie + lampentest van 300 ms;
+  - **`[e]`:** live paneeltest (knopgebeurtenissen; de rode LED en de LED van die persoon volgen de knop);
+  - **`[E]`:** LED-rondgang + stroommeting op LED 1 (rood, groen, blauw elk 5 s vol), om de **aangenomen** 20 mA per kleur te vervangen;
+  - supervisie elke 1 s, en fail-safe loslaten als de expander onleesbaar wordt.
+- **Boardprofiel:**
+  - `panel_map` (GPA0–4 persoon 1–5, GPA5 iedereen, GPA7 rode LED) en `led_layout` (LED 0 netwerk, LED 1–5 persoon 1–5) op GPIO12;
+  - budget USB 60 mA, DC 300 mA;
+  - helderheid 64/255.
+- Het paneel draait in B5b **buiten** de intercom (`[t]` stopt de intercom, daarna `[e]`/`[E]`). De integratie in de intercom is B5c.
+
+**Getest op hardware zonder paneel:**
+- `MCP23017 op 0x20: niet gevonden (geen ACK)`. Er volgt geen crash; SW4 en UART werken gewoon.
+- Herhaald `[e]` zoekt het paneel opnieuw zonder het I2C-device dubbel aan te melden.
+- WS2812 op GPIO12: alle frames verstuurd, 0 TX-fouten.
+- Het stroomplafond grijpt in bij de lampentest: wit op 64/255 voor 6 LEDs is geschat ±90 mA, en wordt begrensd tot **59 mA** (budget 60 mA op USB).
+- De versterker bleef in PLAY met 0 faults; de I²C-scan toont nog steeds alleen 0x2D.
+
+**Vondsten tijdens het nalezen (opgelost vóór de test):**
+- Als de MCP wel ACK't maar de terugleescontrole faalt, zou de poll een niet-geïnitialiseerde `PanelInput` voeden: een assert-crash. Nu wordt de ontdenderaar geïnitialiseerd zodra de pintabel geldig is.
+- Bij opnieuw zoeken werd het I2C-device steeds opnieuw aangemeld: een geheugenlek per `[e]`. Nu doet `Mcp23017_check` het herstel.
+
+**Nog te doen op hardware (na het solderen):**
+- **A5.1:** `[e]`: elke knop geeft precies 1× `INGEDRUKT` en 1× `LOS`; de rode LED en de LED van die persoon volgen de knop.
+- **A5.2:** de lampentest bij het opstarten is zichtbaar; `[E]` doorloopt de LEDs in de juiste volgorde en kleur (GRB klopt).
+- **A5.3:** de expander loskoppelen tijdens `[e]`, terwijl een knop is ingedrukt: binnen 20 ms `ALLE ingedrukte knoppen losgelaten`. Opnieuw aansluiten: binnen 1 s `opnieuw ingesteld`.
+- **A5.4:** `[E]`: de stroom per kleur meten en in `led_current` zetten.
 
 
 ---

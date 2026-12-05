@@ -11,9 +11,12 @@
 #include "platform/esp32/amp_tas5805m.h"
 #include "platform/esp32/audio_i2s_esp32.h"
 #include "platform/esp32/board_profile.h"
+#include "core/panel_input.h"
 #include "platform/esp32/console_uart_esp32.h"
+#include "platform/esp32/expander_mcp23017_esp32.h"
 #include "platform/esp32/i2c_bus_esp32.h"
 #include "platform/esp32/identity_nvs_esp32.h"
+#include "platform/esp32/led_strip_esp32.h"
 #include "platform/esp32/net_udp_esp32.h"
 #include "platform/esp32/net_wifi_esp32.h"
 #include "platform/esp32/power_sense_esp32.h"
@@ -79,6 +82,20 @@ typedef struct {
     bool               active;
 } B4Intercom_Owned;
 
+/* Step B5b button panel + status LEDs (bring-up task only) */
+typedef struct {
+    Mcp23017_Owned   mcp;
+    PanelInput_Owned input;
+    LedStrip_Owned   strip;
+    LedFrame_Owned   frame;
+    uint32_t         ticks;          /* Loop iterations, for the 1 s supervision */
+    uint32_t         lost_events;    /* Times every held button was force-released */
+    bool             panel_ok;       /* Expander configured and readable */
+    bool             strip_ok;
+    bool             live_test;      /* [e]: print button events, LEDs follow buttons */
+    bool             is_initialized;
+} B5Panel_Owned;
+
 typedef struct {
     BoardSafeBoot_Owned safe_boot;
     PowerSense_Owned    power_sense;
@@ -89,6 +106,7 @@ typedef struct {
     IdentityNvs_Owned   identity;    /* Step B4+: key + local config (secrets, SRAM) */
     WifiStation_Owned   wifi;        /* Step B4+ */
     B4Intercom_Owned    intercom;    /* Step B4b */
+    B5Panel_Owned       panel;       /* Step B5b */
     StaticTask_t        core_task_tcb;
     StackType_t         core_task_stack[BRINGUP_CORE_TASK_STACK_BYTES / sizeof(StackType_t)];
 } EspInternalRuntime_Owned;
@@ -176,5 +194,18 @@ void BringupB4_intercom_print_menu(void);
 
 /* While the intercom runs it owns ALL keys (audio paths are in use) */
 void BringupB4_intercom_handle_key(BringupTaskContext_Owned *ctx, B4Network_Owned *b4, ConsoleKey key);
+
+/* ---- Step B5b button panel & LEDs (bringup_b5_panel.c) ---- */
+
+/* Detects the MCP23017 and the WS2812 chain, runs the 300 ms boot lamp test */
+void BringupB5_init(BringupTaskContext_Owned *ctx);
+
+/* Every loop iteration outside the intercom: buttons, LEDs, 1 s supervision */
+void BringupB5_poll(BringupTaskContext_Owned *ctx);
+
+void BringupB5_print_menu(void);
+
+/* Handles [e] (live panel test) and [E] (LED walk + current measurement) */
+NODISCARD bool BringupB5_handle_key(BringupTaskContext_Owned *ctx, ConsoleKey key);
 
 #endif /* UHURA_PLATFORM_ESP32_BRINGUP_H */

@@ -39,7 +39,16 @@ static const BoardDescriptor k_uhura_custom_proto_descriptor = {
     .onboard_ptt_pin                = { .pin = 0 },
     .eth_spi_cs_pin                 = { .pin = -1 },
     .eth_rst_pin                    = { .pin = -1 },
-    .forbid_gpio16_17               = false
+    .forbid_gpio16_17               = false,
+
+    .panel_map                      = NULL,               /* Define when the PCB exists */
+    .panel_expander_addr            = { .addr7 = 0x20U },
+    .led_strip_pin                  = { .pin = -1 },
+    .led_layout                     = NULL,
+    .led_current                    = { .per_channel_full = { .ua = 0U }, .quiescent_per_led = { .ua = 0U } },
+    .led_budget_usb                 = { .ua = 0U },
+    .led_budget_dc                  = { .ua = 0U },
+    .led_brightness                 = { .level = 0U }
 };
 
 NODISCARD const BoardDescriptor *BoardProfile_active(void) {
