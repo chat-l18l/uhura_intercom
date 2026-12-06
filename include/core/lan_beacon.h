@@ -37,6 +37,8 @@ static_assert(
 typedef enum {
     BEACON_FLAG_NONE          = 0x00U,
     BEACON_FLAG_UNICAST_REPLY = 0x01U
+    /* RESERVED (docs/DESIGN_MESSAGES.md section 6): 0x02 CAP_RECEIPTS,
+     * 0x04 CAP_MESSAGES. 0x08..0x80 free. */
 } LanBeaconFlag;
 
 typedef struct {

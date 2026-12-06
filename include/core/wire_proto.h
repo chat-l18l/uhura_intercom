@@ -23,6 +23,10 @@ typedef enum {
     PACKET_KIND_LISTEN_CHALLENGE = 6, /* 8-byte fresh ChallengeNonce from resident box */
     PACKET_KIND_LISTEN_CONFIRM   = 7, /* 8-byte verified response proving live caller */
     PACKET_KIND_LISTEN_ABORT     = 8  /* Immediate termination of 30s listen window */
+    /* RESERVED (docs/DESIGN_MESSAGES.md section 6), not valid on the wire yet:
+     *   9 TALK_RECEIPT, 10 TALK_HEARD (phase 2),
+     *   11 MSG_OFFER, 12 MSG_CHUNK, 13 MSG_ACK, 14 MSG_DONE (phase 3).
+     * Never reuse these numbers for anything else. */
 } PacketKind;
 
 typedef enum {
