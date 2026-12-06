@@ -5,8 +5,7 @@
 #include "core/discovery_engine.h"
 #include "core/intercom_core.h"
 #include "core/loopback_recorder.h"
-#include "core/message_inbox.h"
-#include "core/message_player.h"
+#include "core/message_service.h"
 #include "core/panel_gesture.h"
 #include "core/opus_codec.h"
 #include "core/spsc_pcm_ring.h"
@@ -86,10 +85,6 @@ typedef struct {
     TargetPeerMask     sw4_targets;           /* SW4 targets chosen with [1]-[9] (all_call off) */
     /* Messages phase 1 */
     PanelGesture_Owned msg_gesture;           /* Messages button: short = play, 2 s = all seen */
-    NodeId             talk_nodes[UHURA_MAX_PEERS]; /* Whom our current talk goes to */
-    uint8_t            talk_node_count;
-    bool               talk_everyone;
-    NodeId             playing_node;          /* Sender of the message being played */
     bool               messages_ready;
     bool               active;
 } B4Intercom_Owned;
@@ -143,8 +138,7 @@ typedef struct {
 /* Messages phase 1: received talks + their player. PSRAM is allowed (Invariant
  * #3): only the bring-up task touches it, no ISR / DMA. RAM only, never flash. */
 typedef struct {
-    MessageInbox_Owned  inbox;   /* ~1.2 MB: 1 MB Opus ring + frame index */
-    MessagePlayer_Owned player;  /* Own Opus decoder (40 KB) */
+    MessageService_Owned service; /* ~1.25 MB: inbox (1 MB Opus ring + index) + player */
 } EspPsramMessagesArena_Owned;
 
 /* Binds the static, program-lifetime arenas for the bring-up task */

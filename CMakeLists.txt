@@ -107,6 +107,7 @@ if(UHURA_BUILD_APP OR UHURA_BUILD_TESTS)
         src/core/rx_talk_tracker.c
         src/core/message_inbox.c
         src/core/message_player.c
+        src/core/message_service.c
         src/core/switchboard_client.c
     )
 
@@ -210,6 +211,7 @@ if(UHURA_BUILD_APP AND CMAKE_SYSTEM_NAME STREQUAL "Windows")
     target_compile_definitions(uhura PRIVATE
         WIN32_LEAN_AND_MEAN
         _WIN32_WINNT=0x0A00
+        _WIN32_IE=0x0A00
     )
 
     target_include_directories(uhura
@@ -231,6 +233,7 @@ if(UHURA_BUILD_APP AND CMAKE_SYSTEM_NAME STREQUAL "Windows")
             winmm
             gdi32
             user32
+            shell32
             uhura_strict_warnings
     )
 endif()
@@ -281,4 +284,5 @@ if(UHURA_BUILD_TESTS)
     uhura_add_test(test_message_inbox     tests/test_message_inbox.c)
     uhura_add_test(test_message_player    tests/test_message_player.c)
     uhura_add_test(test_panel_gesture     tests/test_panel_gesture.c)
+    uhura_add_test(test_message_service   tests/test_message_service.c)
 endif()

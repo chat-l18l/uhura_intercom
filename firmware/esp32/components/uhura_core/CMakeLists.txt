@@ -30,9 +30,11 @@ idf_component_register(
     "${UHURA_ROOT}/src/core/message_inbox.c"
     "${UHURA_ROOT}/src/core/message_player.c"
     "${UHURA_ROOT}/src/core/panel_gesture.c"
+    "${UHURA_ROOT}/src/core/message_service.c"
         "${UHURA_ROOT}/src/core/message_inbox.c"
         "${UHURA_ROOT}/src/core/message_player.c"
         "${UHURA_ROOT}/src/core/panel_gesture.c"
+        "${UHURA_ROOT}/src/core/message_service.c"
     INCLUDE_DIRS
         "${UHURA_ROOT}/include"
     PRIV_INCLUDE_DIRS

@@ -142,6 +142,7 @@ NODISCARD MessageFrameResult MessageInbox_frame(
 );
 
 /* index 0 = oldest; false past the last message */
+NODISCARD bool MessageInbox_handle_at(const MessageInbox_Owned *ctx, uint8_t index, MessageHandle *out);
 NODISCARD bool MessageInbox_info_at(const MessageInbox_Owned *ctx, uint8_t index, MessageInfo *out);
 NODISCARD bool MessageInbox_info(const MessageInbox_Owned *ctx, MessageHandle handle, MessageInfo *out);
 

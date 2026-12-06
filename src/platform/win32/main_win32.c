@@ -1,7 +1,11 @@
 #include "core/crypto_identity.h"
 #include "core/intercom_core.h"
 #include "core/lan_beacon.h"
+#include "core/message_service.h"
+#include "core/panel_leds.h"
 #include "platform/win32_hal.h"
+
+#include <shellapi.h>
 
 #include <ctype.h>
 #include <stdio.h>
@@ -23,7 +27,13 @@
 
 enum {
     WIN_UI_WIDTH      = 470,
-    WIN_UI_HEIGHT     = 542,
+    WIN_UI_HEIGHT     = 690,  /* + messages block (fase 1b) */
+    WIN_MSG_ROWS      = 4U,   /* Newest messages shown in the window */
+    WIN_TRAY_ID       = 1U,
+    WIN_TOAST_W       = 360,
+    WIN_TOAST_H       = 92,
+    WIN_TOAST_MARGIN  = 12,
+    WM_UHURA_TRAY     = WM_APP + 1,
     WIN_TIMER_ID      = 1U,
     WIN_TIMER_MS      = 20U, /* Fallback during Win32 title-bar drag modal loop */
     WIN_POLL_TIMER_MS = 4U,  /* High-resolution waitable timer wakeup */
@@ -86,6 +96,16 @@ typedef struct {
     uint32_t              synth_ticks;
     uint32_t              ui_refresh_div;
     uint32_t              sb_tick_div;
+    /* Messages fase 1b: one VirtualAlloc arena at start (~1.25 MB, never on the
+     * stack), freed + zeroed at exit. NULL = messages off, intercom still works. */
+    MessageService_Owned *msgs;
+    bool                  tray_added;
+    DWORD                 tray_last_error;   /* Diagnostics: GetLastError of the last tray call */
+    uint32_t              notify_sent;       /* Balloons accepted by Shell_NotifyIconW */
+    uint32_t              notify_failed;
+    HWND                  toast_hwnd;        /* Own notification window (always works) */
+    bool                  toast_is_test;     /* F9: stays until clicked */
+    char                  toast_title[96];
 } WinAppRuntime_Owned;
 
 static const int16_t WIN_SINE_32[32] = {
@@ -541,6 +561,350 @@ static void draw_two_line_box(HDC hdc, TwoLineBoxParams p) {
     );
 }
 
+/* =========================================================================
+ * Messages fase 1b (docs/DESIGN_MESSAGES.md): shared core MessageService +
+ * Windows UI (pulsing row, message list, tray balloon, flashing taskbar)
+ * ========================================================================= */
+static bool pt_in_rect(RECT r, int x, int y);
+static COLORREF win_unanswered_colour(MonotonicTimeUs now);
+
+static RECT rect_msg_all_seen_button(void) { return (RECT){ 330, 538, 454, 562 }; }
+
+static RECT rect_msg_row(size_t i) {
+    const int top = 570 + ((int)i * 28);
+    return (RECT){ 16, top, 454, top + 24 };
+}
+
+static RECT rect_msg_reply(size_t i) {
+    const RECT r = rect_msg_row(i);
+    return (RECT){ r.right - 98, r.top + 2, r.right - 4, r.bottom - 2 };
+}
+
+/* "Everyone" when all configured peers are selected, else the selection */
+static TargetPeerMask win_requested_targets(const WinAppRuntime_Owned *app) {
+    const TargetPeerMask sel = IntercomCore_selected_targets(&app->core);
+    const bool everyone = (app->core.configured_peers.bits != 0U) &&
+                          (sel.bits == app->core.configured_peers.bits);
+    return everyone ? TargetPeerMask_all() : sel;
+}
+
+/* EVERY talk path (Spreken, Welzijn, spatiebalk) goes through here, so every
+ * answer counts for the conversation rule and talking stops playback */
+static void win_set_ptt(WinAppRuntime_Owned *app, PttCommandParams cmd) {
+    IntercomCore_set_ptt_command(&app->core, cmd);
+    if (app->msgs != NULL) {
+        MessageService_on_local_ptt(app->msgs, &app->core, (MessageLocalPttParams){
+            .phase     = (cmd.button == PTT_PRESSED) ? LOCAL_TALK_STARTED : LOCAL_TALK_ENDED,
+            .requested = win_requested_targets(app),
+            .now       = win_monotonic_us(app)
+        });
+    }
+}
+
+static const char *win_peer_name(const WinAppRuntime_Owned *app, NodeId node) {
+    StationId st = { .id = 0U };
+    if ((IntercomCore_find_peer_by_node_id(&app->core, node, &st) == CORE_OK) && StationId_is_valid(st)) {
+        return app->core.peers[st.id - 1U].name;
+    }
+    return "?";
+}
+
+static uint8_t win_message_count(const WinAppRuntime_Owned *app) {
+    uint8_t n = 0U;
+    MessageInfo info;
+    while ((app->msgs != NULL) && MessageInbox_info_at(&app->msgs->inbox, n, &info)) {
+        ++n;
+    }
+    return n;
+}
+
+/* Row i (0 = newest) -> inbox handle */
+static bool win_message_handle_for_row(const WinAppRuntime_Owned *app, size_t row, MessageHandle *out) {
+    const uint8_t n = win_message_count(app);
+    if ((app->msgs == NULL) || (row >= (size_t)n)) {
+        return false;
+    }
+    return MessageInbox_handle_at(&app->msgs->inbox, (uint8_t)((size_t)n - 1U - row), out);
+}
+
+static void win_tray_add(WinAppRuntime_Owned *app) {
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof(nid));
+    nid.cbSize           = sizeof(nid);
+    nid.hWnd             = app->hwnd;
+    nid.uID              = (UINT)WIN_TRAY_ID;
+    nid.uFlags           = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    nid.uCallbackMessage = (UINT)WM_UHURA_TRAY;
+    nid.hIcon            = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+    nid.uFlags          |= NIF_SHOWTIP; /* Version 4 hides the tooltip without it */
+    utf8_to_wide_bounded(nid.szTip, sizeof(nid.szTip) / sizeof(nid.szTip[0]), "UHURA Intercom");
+    app->tray_added = (Shell_NotifyIconW(NIM_ADD, &nid) != FALSE);
+    if (!app->tray_added) {
+        app->tray_last_error = GetLastError();
+        return;
+    }
+    /* Modern behaviour (Vista+): balloons become Windows 10/11 notifications */
+    nid.uVersion = NOTIFYICON_VERSION_4;
+    if (Shell_NotifyIconW(NIM_SETVERSION, &nid) == FALSE) {
+        app->tray_last_error = GetLastError();
+    }
+}
+
+static void win_tray_remove(WinAppRuntime_Owned *app) {
+    if (!app->tray_added) {
+        return;
+    }
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof(nid));
+    nid.cbSize = sizeof(nid);
+    nid.hWnd   = app->hwnd;
+    nid.uID    = (UINT)WIN_TRAY_ID;
+    (void)Shell_NotifyIconW(NIM_DELETE, &nid);
+    app->tray_added = false;
+}
+
+/* Own notification window, bottom-right above the taskbar. Never takes the
+ * focus (SW_SHOWNOACTIVATE + WS_EX_NOACTIVATE), so the space bar keeps working.
+ * Stays until answered / "alles gezien" (action required), click = open UHURA. */
+static void win_toast_show(WinAppRuntime_Owned *app, const char *title) {
+    if (app->toast_hwnd == NULL) {
+        return;
+    }
+    copy_str_safe(app->toast_title, sizeof(app->toast_title), title);
+    RECT work = { 0, 0, 1280, 720 };
+    (void)SystemParametersInfoW(SPI_GETWORKAREA, 0U, &work, 0U);
+    (void)SetWindowPos(app->toast_hwnd, HWND_TOPMOST,
+                       work.right - WIN_TOAST_W - WIN_TOAST_MARGIN,
+                       work.bottom - WIN_TOAST_H - WIN_TOAST_MARGIN,
+                       WIN_TOAST_W, WIN_TOAST_H, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    (void)InvalidateRect(app->toast_hwnd, NULL, FALSE);
+}
+
+static void win_toast_hide(WinAppRuntime_Owned *app) {
+    if ((app->toast_hwnd != NULL) && IsWindowVisible(app->toast_hwnd)) {
+        (void)ShowWindow(app->toast_hwnd, SW_HIDE);
+    }
+}
+
+static void win_toast_paint(HWND hwnd, const WinAppRuntime_Owned *app) {
+    PAINTSTRUCT ps;
+    HDC hdc = BeginPaint(hwnd, &ps);
+    RECT rc;
+    (void)GetClientRect(hwnd, &rc);
+    const MonotonicTimeUs now = win_monotonic_us(app);
+    draw_filled_rect(hdc, rc, RGB(28, 22, 40), win_unanswered_colour(now));
+    RECT inner = { rc.left + 2, rc.top + 2, rc.right - 2, rc.bottom - 2 };
+    draw_filled_rect(hdc, inner, RGB(28, 22, 40), win_unanswered_colour(now));
+    (void)SetBkMode(hdc, TRANSPARENT);
+    draw_led_circle(hdc, 26, rc.bottom / 2, 9, win_unanswered_colour(now));
+    (void)SelectObject(hdc, app->font_bold);
+    (void)SetTextColor(hdc, RGB(255, 255, 255));
+    RECT t1 = { 46, 10, rc.right - 10, 40 };
+    draw_utf8_text(hdc, app->toast_title, &t1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    (void)SelectObject(hdc, app->font_body);
+    (void)SetTextColor(hdc, RGB(216, 180, 254));
+    RECT t2 = { 46, 42, rc.right - 10, rc.bottom - 8 };
+    draw_utf8_text(hdc, "Wacht op antwoord \xC2\xB7 klik om UHURA te openen", &t2,
+                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    (void)EndPaint(hwnd, &ps);
+}
+
+static LRESULT CALLBACK uhura_toast_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) {
+        const CREATESTRUCTW *cs = (const CREATESTRUCTW *)lp;
+        (void)SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    WinAppRuntime_Owned *app = (WinAppRuntime_Owned *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (app == NULL) {
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    switch (msg) {
+    case WM_PAINT:
+        win_toast_paint(hwnd, app);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_LBUTTONUP:
+        app->toast_is_test = false;
+        win_toast_hide(app);
+        (void)ShowWindow(app->hwnd, SW_RESTORE);
+        (void)SetForegroundWindow(app->hwnd);
+        return 0;
+    default:
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+/* Someone new waits for an answer: one balloon + a flashing taskbar button
+ * (until the window gets focus). Only names, never audio content. */
+static void win_notify_unanswered(WinAppRuntime_Owned *app) {
+    char names[96];
+    names[0] = '\0';
+    size_t used = 0U;
+    for (uint8_t k = 0U; (app->msgs != NULL) && (k < (uint8_t)UHURA_INBOX_MAX_PEERS); ++k) {
+        const InboxPeerState *p = &app->msgs->inbox.peers[k];
+        if (!p->in_use || !p->unanswered) {
+            continue;
+        }
+        const int w = snprintf(&names[used], sizeof(names) - used, "%s%s", (used > 0U) ? ", " : "",
+                               win_peer_name(app, p->node));
+        if ((w < 0) || ((size_t)w >= (sizeof(names) - used))) {
+            break;
+        }
+        used += (size_t)w;
+    }
+    char title[96];
+    (void)snprintf(title, sizeof(title), "%s probeerde je te bereiken", (used > 0U) ? names : "Iemand");
+
+    if (app->tray_added) {
+        NOTIFYICONDATAW nid;
+        memset(&nid, 0, sizeof(nid));
+        nid.cbSize      = sizeof(nid);
+        nid.hWnd        = app->hwnd;
+        nid.uID         = (UINT)WIN_TRAY_ID;
+        nid.uFlags      = NIF_INFO;
+        nid.dwInfoFlags = NIIF_INFO;
+        utf8_to_wide_bounded(nid.szInfoTitle, sizeof(nid.szInfoTitle) / sizeof(nid.szInfoTitle[0]), title);
+        utf8_to_wide_bounded(nid.szInfo, sizeof(nid.szInfo) / sizeof(nid.szInfo[0]),
+                             "Wacht op antwoord. Klik om UHURA te openen: \xE2\x96\xB6 = luisteren, of praat terug.");
+        if (Shell_NotifyIconW(NIM_MODIFY, &nid) != FALSE) {
+            app->notify_sent += 1U;
+        } else {
+            app->notify_failed  += 1U;
+            app->tray_last_error = GetLastError();
+        }
+    } else {
+        app->notify_failed += 1U;
+    }
+    win_toast_show(app, title);
+
+    FLASHWINFO fw;
+    memset(&fw, 0, sizeof(fw));
+    fw.cbSize  = sizeof(fw);
+    fw.hwnd    = app->hwnd;
+    fw.dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG;
+    (void)FlashWindowEx(&fw);
+}
+
+static void win_play_result(WinAppRuntime_Owned *app, MessagePlayResult r) {
+    if (r == MSG_PLAY_NONE) {
+        DuplexGate_trigger_unreachable_chime(&app->core.duplex_gate); /* "bonk" */
+    }
+    (void)InvalidateRect(app->hwnd, NULL, FALSE);
+}
+
+/* Purple pulse for "waits for an answer" (same curve as the box LEDs) */
+static COLORREF win_unanswered_colour(MonotonicTimeUs now) {
+    const uint32_t lv = PanelLeds_pulse_level(now).level;
+    return RGB((BYTE)((170U * lv) / 255U), 0, (BYTE)((255U * lv) / 255U));
+}
+
+static void format_age(char *dst, size_t cap, uint64_t age_us) {
+    const uint64_t s = age_us / 1000000ULL;
+    if (s < 60U) {
+        (void)snprintf(dst, cap, "%u s", (unsigned)s);
+    } else if (s < 3600U) {
+        (void)snprintf(dst, cap, "%u min", (unsigned)(s / 60U));
+    } else {
+        (void)snprintf(dst, cap, "%u u", (unsigned)(s / 3600U));
+    }
+}
+
+static void render_messages(HDC hdc, const WinAppRuntime_Owned *app, MonotonicTimeUs now) {
+    (void)SelectObject(hdc, app->font_body);
+    (void)SetTextColor(hdc, RGB(156, 163, 175));
+    RECT hdr = { 16, 538, 324, 562 };
+    if (app->msgs == NULL) {
+        draw_utf8_text(hdc, "Berichten: niet beschikbaar (geheugen)", &hdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        return;
+    }
+    const uint8_t n = win_message_count(app);
+    const uint8_t waiting = MessageInbox_unanswered_count(&app->msgs->inbox);
+    char hdr_txt[128];
+    (void)snprintf(hdr_txt, sizeof(hdr_txt), "Berichten (%u)%s \xC2\xB7 melding %s %u/%u \xC2\xB7 F9",
+                   (unsigned)n, (waiting > 0U) ? " \xC2\xB7 wacht!" : "",
+                   app->tray_added ? "ok" : "GEEN ICOON", (unsigned)app->notify_sent,
+                   (unsigned)(app->notify_sent + app->notify_failed));
+    draw_utf8_text(hdc, hdr_txt, &hdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    draw_button_label(hdc, rect_msg_all_seen_button(), RGB(51, 65, 85), RGB(255, 255, 255), "Alles gezien");
+
+    const bool playing = MessageService_is_playing(app->msgs);
+    for (size_t row = 0U; row < (size_t)WIN_MSG_ROWS; ++row) {
+        MessageHandle h;
+        MessageInfo info;
+        const RECT r = rect_msg_row(row);
+        if (!win_message_handle_for_row(app, row, &h) || !MessageInbox_info(&app->msgs->inbox, h, &info)) {
+            if (row == 0U) {
+                (void)SetTextColor(hdc, RGB(100, 116, 139));
+                RECT er = r;
+                draw_utf8_text(hdc, "(nog geen berichten)", &er, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            }
+            break;
+        }
+        const bool this_plays = playing && (h.index == app->msgs->player.handle.index) &&
+                                (h.generation == app->msgs->player.handle.generation);
+        const bool waits = MessageInbox_is_unanswered(&app->msgs->inbox, info.sender) && info.opener;
+        draw_filled_rect(hdc, r, this_plays ? RGB(66, 56, 10) : RGB(31, 36, 45),
+                         this_plays ? RGB(250, 204, 21) : (waits ? win_unanswered_colour(now) : RGB(55, 65, 81)));
+        char age[24];
+        format_age(age, sizeof(age), now.us - info.started.us);
+        char line[160];
+        (void)snprintf(line, sizeof(line), "%s %s \xC2\xB7 %u,%u s \xC2\xB7 %s geleden \xC2\xB7 %s%s",
+                       this_plays ? "\xE2\x96\xA0" : "\xE2\x96\xB6", win_peer_name(app, info.sender),
+                       (unsigned)(info.frames.count / 50U), (unsigned)((info.frames.count % 50U) / 5U), age,
+                       info.heard ? "beluisterd" : "NIEUW", info.audio_available ? "" : " (audio weg)");
+        (void)SetTextColor(hdc, info.heard ? RGB(148, 163, 184) : RGB(243, 244, 246));
+        RECT tr = { r.left + 8, r.top, r.right - 104, r.bottom };
+        draw_utf8_text(hdc, line, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        draw_button_label(hdc, rect_msg_reply(row), RGB(22, 101, 52), RGB(255, 255, 255), "Houd: terug");
+    }
+}
+
+/* Click in the messages block; true when handled */
+static bool win_messages_click(WinAppRuntime_Owned *app, int x, int y) {
+    if (app->msgs == NULL) {
+        return false;
+    }
+    if (pt_in_rect(rect_msg_all_seen_button(), x, y)) {
+        MessageService_mark_all_seen(app->msgs);
+        (void)InvalidateRect(app->hwnd, NULL, FALSE);
+        return true;
+    }
+    for (size_t row = 0U; row < (size_t)WIN_MSG_ROWS; ++row) {
+        MessageHandle h;
+        MessageInfo info;
+        if (!pt_in_rect(rect_msg_row(row), x, y) || !win_message_handle_for_row(app, row, &h) ||
+            !MessageInbox_info(&app->msgs->inbox, h, &info)) {
+            continue;
+        }
+        if (pt_in_rect(rect_msg_reply(row), x, y)) {
+            /* Terugpraten: HOLD to talk to that person only (like a person button on
+             * the box); release = listen (handle_mouse_up). Offline/unknown -> bonk. */
+            StationId st = { .id = 0U };
+            if ((IntercomCore_find_peer_by_node_id(&app->core, info.sender, &st) != CORE_OK) ||
+                !StationId_is_valid(st) ||
+                !IntercomCore_is_peer_online(&app->core, st, win_monotonic_us(app))) {
+                DuplexGate_trigger_unreachable_chime(&app->core.duplex_gate);
+                (void)InvalidateRect(app->hwnd, NULL, FALSE);
+                return true;
+            }
+            IntercomCore_set_targets(&app->core, TargetPeerMask_from_station(st));
+            app->held_button = HELD_BTN_NORMAL_PTT;
+            (void)SetCapture(app->hwnd);
+            win_set_ptt(app, (PttCommandParams){ .button = PTT_PRESSED, .call_kind = CALL_KIND_NORMAL_PTT });
+            win_drain_tx(app);
+            (void)InvalidateRect(app->hwnd, NULL, FALSE);
+            return true;
+        }
+        win_play_result(app, MessageService_play(app->msgs, &app->core, h));
+        return true;
+    }
+    return false;
+}
+
 static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owned *app) {
     HBRUSH bg_brush = CreateSolidBrush(RGB(22, 26, 33));
     (void)FillRect(hdc, &client, bg_brush);
@@ -658,13 +1022,16 @@ static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owne
             is_loud ? RGB(250, 204, 21) : (is_sel ? RGB(96, 165, 250) : RGB(55, 65, 81));
         draw_filled_rect(hdc, pr, row_bg, row_bd);
 
-        draw_led_circle(
-            hdc,
-            pr.left + 18,
-            (pr.top + pr.bottom) / 2,
-            6,
-            is_online ? RGB(34, 197, 94) : RGB(75, 85, 99)
-        );
+        const bool waits_for_me = (app->msgs != NULL) && MessageService_is_unanswered(app->msgs, peer->node_id);
+        const bool msg_playing  = (app->msgs != NULL) && MessageService_is_playing(app->msgs) &&
+                                  (MessageService_playing_node(app->msgs).val == peer->node_id.val);
+        COLORREF left_led = is_online ? RGB(34, 197, 94) : RGB(75, 85, 99);
+        if (msg_playing) {
+            left_led = RGB(250, 204, 21);           /* Her message plays */
+        } else if (waits_for_me) {
+            left_led = win_unanswered_colour(now);  /* Pulsing purple: waits for an answer */
+        }
+        draw_led_circle(hdc, pr.left + 18, (pr.top + pr.bottom) / 2, waits_for_me ? 8 : 6, left_led);
 
         (void)SelectObject(hdc, app->font_bold);
         (void)SetTextColor(hdc, RGB(243, 244, 246));
@@ -676,7 +1043,8 @@ static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owne
             is_sel ? "X" : " ",
             (unsigned int)id,
             peer->name,
-            (peer->listen_perm == LISTEN_PERM_ALLOWED) ? "  (Mag 30s luisteren)" : ""
+            waits_for_me ? "  \xE2\x80\x94 wacht op antwoord"
+                         : ((peer->listen_perm == LISTEN_PERM_ALLOWED) ? "  (Mag 30s luisteren)" : "")
         );
         RECT name_r = { pr.left + 34, pr.top, pr.right - 115, pr.bottom };
         draw_utf8_text(hdc, row_txt, &name_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -817,6 +1185,9 @@ static void render_intercom_panel(HDC hdc, RECT client, const WinAppRuntime_Owne
         RGB(255, 255, 255),
         "Iedereen"
     );
+
+    /* 5. Messages (fase 1b) */
+    render_messages(hdc, app, now);
 }
 
 static bool pt_in_rect(RECT r, int x, int y) {
@@ -824,6 +1195,9 @@ static bool pt_in_rect(RECT r, int x, int y) {
 }
 
 static void handle_mouse_down(HWND hwnd, WinAppRuntime_Owned *app, int x, int y) {
+    if (win_messages_click(app, x, y)) {
+        return;
+    }
     if (pt_in_rect(rect_copy_code_button(), x, y)) {
         copy_node_code_to_clipboard(hwnd, app->local_node_code.chars);
         app->copied_feedback_until = (MonotonicTimeUs){
@@ -836,10 +1210,7 @@ static void handle_mouse_down(HWND hwnd, WinAppRuntime_Owned *app, int x, int y)
     if (pt_in_rect(rect_talk_button(), x, y)) {
         app->held_button = HELD_BTN_NORMAL_PTT;
         (void)SetCapture(hwnd);
-        IntercomCore_set_ptt_command(
-            &app->core,
-            (PttCommandParams){ .button = PTT_PRESSED, .call_kind = CALL_KIND_NORMAL_PTT }
-        );
+        win_set_ptt(app, (PttCommandParams){ .button = PTT_PRESSED, .call_kind = CALL_KIND_NORMAL_PTT });
         win_drain_tx(app);
         (void)InvalidateRect(hwnd, NULL, FALSE);
         return;
@@ -848,10 +1219,7 @@ static void handle_mouse_down(HWND hwnd, WinAppRuntime_Owned *app, int x, int y)
     if (pt_in_rect(rect_care_button(), x, y)) {
         app->held_button = HELD_BTN_CARE_PTT;
         (void)SetCapture(hwnd);
-        IntercomCore_set_ptt_command(
-            &app->core,
-            (PttCommandParams){ .button = PTT_PRESSED, .call_kind = CALL_KIND_CARE_LISTEN }
-        );
+        win_set_ptt(app, (PttCommandParams){ .button = PTT_PRESSED, .call_kind = CALL_KIND_CARE_LISTEN });
         win_drain_tx(app);
         (void)InvalidateRect(hwnd, NULL, FALSE);
         return;
@@ -912,10 +1280,7 @@ static void handle_mouse_up(HWND hwnd, WinAppRuntime_Owned *app) {
                               : CALL_KIND_NORMAL_PTT;
         app->held_button = HELD_BTN_NONE;
         (void)ReleaseCapture();
-        IntercomCore_set_ptt_command(
-            &app->core,
-            (PttCommandParams){ .button = PTT_RELEASED, .call_kind = kind }
-        );
+        win_set_ptt(app, (PttCommandParams){ .button = PTT_RELEASED, .call_kind = kind });
         win_drain_tx(app);
         (void)InvalidateRect(hwnd, NULL, FALSE);
     }
@@ -1007,6 +1372,25 @@ static void on_periodic_timer(HWND hwnd, WinAppRuntime_Owned *app) {
             &spk_frame
         );
 
+        if ((app->msgs != NULL) && (app->toast_hwnd != NULL) && IsWindowVisible(app->toast_hwnd)) {
+            if (!app->toast_is_test && (MessageInbox_unanswered_count(&app->msgs->inbox) == 0U)) {
+                win_toast_hide(app);  /* Answered or "alles gezien" */
+            } else if ((app->ui_refresh_div % 5U) == 0U) {
+                (void)InvalidateRect(app->toast_hwnd, NULL, FALSE); /* Pulse */
+            }
+        }
+        if (app->msgs != NULL) {
+            /* Received talks -> inbox, deadlines, playback mixed in (live always wins) */
+            const MessageServiceTickResult mr = MessageService_after_tick(app->msgs, &app->core, now, &spk_frame);
+            if (mr.became_unanswered) {
+                app->toast_is_test = false;
+                win_notify_unanswered(app);
+            }
+            if (mr.playback_finished) {
+                (void)InvalidateRect(hwnd, NULL, FALSE);
+            }
+        }
+
         if (app->audio.has_playback_hw) {
             (void)SpscPcmRing_push_move(&app->audio.playback_ring, &spk_frame);
         }
@@ -1073,12 +1457,20 @@ static LRESULT CALLBACK uhura_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     case WM_KEYDOWN:
         if ((wp == VK_SPACE) && !app->space_ptt_held) {
             app->space_ptt_held = true;
-            IntercomCore_set_ptt_command(
-                &app->core,
-                (PttCommandParams){ .button = PTT_PRESSED, .call_kind = CALL_KIND_NORMAL_PTT }
-            );
+            win_set_ptt(app, (PttCommandParams){ .button = PTT_PRESSED, .call_kind = CALL_KIND_NORMAL_PTT });
             win_drain_tx(app);
             (void)InvalidateRect(hwnd, NULL, FALSE);
+        } else if (wp == VK_F9) {
+            app->toast_is_test = true;  /* Diagnostics: stays until clicked */
+            win_notify_unanswered(app);
+            (void)InvalidateRect(hwnd, NULL, FALSE);
+        } else if ((wp == 'M') && (app->msgs != NULL)) {
+            if (GetKeyState(VK_SHIFT) < 0) {
+                MessageService_mark_all_seen(app->msgs);        /* Shift+M = alles gezien */
+                (void)InvalidateRect(hwnd, NULL, FALSE);
+            } else {
+                win_play_result(app, MessageService_play_next(app->msgs, &app->core, NULL));
+            }
         } else if ((wp == 'X') || (wp == VK_ESCAPE)) {
             IntercomCore_abort_care_listen(&app->core);
             win_drain_tx(app);
@@ -1089,10 +1481,7 @@ static LRESULT CALLBACK uhura_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     case WM_KEYUP:
         if ((wp == VK_SPACE) && app->space_ptt_held) {
             app->space_ptt_held = false;
-            IntercomCore_set_ptt_command(
-                &app->core,
-                (PttCommandParams){ .button = PTT_RELEASED, .call_kind = CALL_KIND_NORMAL_PTT }
-            );
+            win_set_ptt(app, (PttCommandParams){ .button = PTT_RELEASED, .call_kind = CALL_KIND_NORMAL_PTT });
             win_drain_tx(app);
             (void)InvalidateRect(hwnd, NULL, FALSE);
         }
@@ -1123,7 +1512,16 @@ static LRESULT CALLBACK uhura_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         return 0;
     }
 
+    case WM_UHURA_TRAY:
+        if ((LOWORD(lp) == NIN_BALLOONUSERCLICK) || (LOWORD(lp) == NIN_SELECT) ||
+            (LOWORD(lp) == WM_LBUTTONUP)) {
+            (void)ShowWindow(hwnd, SW_RESTORE);
+            (void)SetForegroundWindow(hwnd);
+        }
+        return 0;
+
     case WM_DESTROY:
+        win_tray_remove(app);
         (void)KillTimer(hwnd, (UINT_PTR)WIN_TIMER_ID);
         PostQuitMessage(0);
         return 0;
@@ -1403,6 +1801,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         w_primary_kring
     );
 
+    /* Messages fase 1b: the arena is allocated ONCE here (Rule 1: start-up arena) */
+    app.msgs = (MessageService_Owned *)VirtualAlloc(NULL, sizeof(MessageService_Owned),
+                                                    MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if ((app.msgs != NULL) &&
+        (MessageService_init(app.msgs, (MessageInboxConfigParams){
+            .unanswered_after    = { .ms = UHURA_INBOX_DEFAULT_UNANSWERED_MS },
+            .conversation_window = { .ms = UHURA_INBOX_DEFAULT_CONVERSATION_MS } }) != CODEC_OK)) {
+        (void)VirtualFree(app.msgs, 0U, MEM_RELEASE);
+        app.msgs = NULL; /* Intercom works on without messages */
+    }
+
     app.next_tick_us   = win_monotonic_us(&app).us + (uint64_t)WIN_FRAME_STEP_US;
     app.net_rx_event   = WSA_INVALID_EVENT;
 
@@ -1422,6 +1831,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     );
 
     if (app.hwnd == NULL) {
+        if (app.msgs != NULL) {
+            (void)VirtualFree(app.msgs, 0U, MEM_RELEASE);
+        }
         WinAudioHal_stop_and_close(&app.audio);
         (void)timeEndPeriod(1U);
         WinLanDiscovery_close(&app.discovery);
@@ -1461,6 +1873,20 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     }
 
     (void)SetTimer(app.hwnd, (UINT_PTR)WIN_TIMER_ID, (UINT)WIN_TIMER_MS, NULL);
+    win_tray_add(&app);
+
+    WNDCLASSEXW twc;
+    memset(&twc, 0, sizeof(twc));
+    twc.cbSize        = (UINT)sizeof(twc);
+    twc.lpfnWndProc   = uhura_toast_proc;
+    twc.hInstance     = hInstance;
+    twc.hCursor       = LoadCursorW(NULL, (LPCWSTR)IDC_HAND);
+    twc.lpszClassName = L"UhuraToastWinClass";
+    (void)RegisterClassExW(&twc);
+    app.toast_hwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        twc.lpszClassName, L"UHURA", WS_POPUP,
+        0, 0, WIN_TOAST_W, WIN_TOAST_H, NULL, NULL, hInstance, &app);
     (void)ShowWindow(app.hwnd, nCmdShow);
     (void)UpdateWindow(app.hwnd);
 
@@ -1519,6 +1945,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         win_drain_tx(&app);
     }
 
+    if (app.toast_hwnd != NULL) {
+        (void)DestroyWindow(app.toast_hwnd);
+        app.toast_hwnd = NULL;
+    }
     if (app.font_title != NULL) {
         (void)DeleteObject(app.font_title);
     }
@@ -1539,5 +1969,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     SwitchboardClient_wipe(&app.sb_client);
     IntercomCore_wipe(&app.core);
     KringKeyring_wipe(&app.keyring);
+    if (app.msgs != NULL) {
+        SecureZeroMemory(app.msgs, sizeof(*app.msgs)); /* Received speech is private */
+        (void)VirtualFree(app.msgs, 0U, MEM_RELEASE);
+        app.msgs = NULL;
+    }
     return 0;
 }

@@ -277,61 +277,32 @@ NODISCARD static const char *peer_name(const IntercomCore_Owned *core, NodeId no
     return "?";
 }
 
-/* Our own talk START/STOP -> inbox (conversation rule), using the NodeIds of the
- * stations we actually talk to. A talk always stops message playback. */
+/* Our own talk START/STOP -> shared MessageService (conversation rule) */
 static void note_local_talk(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core,
                             LocalTalkPhase phase, TargetPeerMask requested) {
-    B4Intercom_Owned *ic = &ctx->rt->intercom;
-    if (!ic->messages_ready) {
+    if (!ctx->rt->intercom.messages_ready) {
         return;
     }
-    if (phase == LOCAL_TALK_STARTED) {
-        const TargetPeerMask sel = IntercomCore_selected_targets(core);
-        ic->talk_everyone   = (requested.bits == TargetPeerMask_all().bits);
-        ic->talk_node_count = 0U;
-        for (uint8_t id = 1U; id <= (uint8_t)UHURA_MAX_PEERS; ++id) {
-            const PeerInfo *pi = &core->peers[id - 1U];
-            if (TargetPeerMask_contains(sel, (StationId){ .id = id }) && pi->is_configured) {
-                ic->talk_nodes[ic->talk_node_count] = pi->node_id;
-                ic->talk_node_count = (uint8_t)(ic->talk_node_count + 1U);
-            }
-        }
-        MessagePlayer_stop(&ctx->psram_messages->player);
-    }
-    MessageInbox_on_local_talk(&ctx->psram_messages->inbox, (LocalTalkParams){
-        .phase    = phase,
-        .targets  = { .ids = ic->talk_nodes, .count = ic->talk_node_count },
-        .everyone = ic->talk_everyone,
-        .now      = now_us()
-    });
-}
-
-NODISCARD static bool live_audio_busy(const IntercomCore_Owned *core) {
-    return (IntercomCore_active_talkers(core).bits != 0U) ||
-           (DuplexGate_state(&core->duplex_gate) != DUPLEX_STATE_LISTENING);
+    MessageService_on_local_ptt(&ctx->psram_messages->service, core, (MessageLocalPttParams){
+        .phase = phase, .requested = requested, .now = now_us() });
 }
 
 /* Messages button short press / [m]: oldest unheard, else replay the newest */
 static void play_next_message(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core) {
-    B4Intercom_Owned *ic = &ctx->rt->intercom;
-    EspPsramMessagesArena_Owned *msg = ctx->psram_messages;
-    if (!ic->messages_ready) {
+    if (!ctx->rt->intercom.messages_ready) {
         return;
     }
-    if (live_audio_busy(core)) {
+    MessageInfo info = {0};
+    const MessagePlayResult r = MessageService_play_next(&ctx->psram_messages->service, core, &info);
+    if (r == MSG_PLAY_BUSY_LIVE) {
         printf("[BERICHT] er is live geluid: live gaat voor, later opnieuw proberen\n");
         return;
     }
-    MessageHandle h;
-    MessageInfo info;
-    if (!MessageInbox_next_to_play(&msg->inbox, &h) || !MessageInbox_info(&msg->inbox, h, &info)) {
+    if (r == MSG_PLAY_NONE) {
         DuplexGate_trigger_unreachable_chime(&core->duplex_gate);
         printf("[BERICHT] geen berichten -> bonk\n");
         return;
     }
-    MessagePlayer_start(&msg->player, h);
-    MessageInbox_mark_heard(&msg->inbox, h);
-    ic->playing_node = info.sender;
     const uint64_t age_s = (now_us().us - info.started.us) / 1000000ULL;
     printf("[BERICHT] speelt af: %s (%s), %u.%02u s, %" PRIu64 " s geleden%s%s\n",
            peer_name(core, info.sender), CryptoIdentity_format_node_code(info.sender).chars,
@@ -343,12 +314,12 @@ static void mark_all_seen(BringupTaskContext_Owned *ctx) {
     if (!ctx->rt->intercom.messages_ready) {
         return;
     }
-    MessageInbox_mark_all_seen(&ctx->psram_messages->inbox);
+    MessageService_mark_all_seen(&ctx->psram_messages->service);
     printf("[BERICHT] alles gezien: geen knipperende lampjes meer\n");
 }
 
 static void list_messages(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core) {
-    const MessageInbox_Owned *in = &ctx->psram_messages->inbox;
+    const MessageInbox_Owned *in = &ctx->psram_messages->service.inbox;
     if (!ctx->rt->intercom.messages_ready) {
         printf("  Berichten niet actief.\n");
         return;
@@ -384,41 +355,18 @@ static void list_messages(BringupTaskContext_Owned *ctx, IntercomCore_Owned *cor
 static void messages_iteration(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core,
                                MonotonicTimeUs now, PcmFrame_Owned *spk) {
     B4Intercom_Owned *ic = &ctx->rt->intercom;
-    EspPsramMessagesArena_Owned *msg = ctx->psram_messages;
     if (!ic->messages_ready) {
         return;
     }
-    RxTalkEvent_Owned ev;
-    while (IntercomCore_pop_rx_event(core, &ev)) {
-        MessageInbox_on_rx_event(&msg->inbox, &ev, now);
-    }
-    const uint8_t before = MessageInbox_unanswered_count(&msg->inbox);
-    MessageInbox_tick(&msg->inbox, now);
-    if (MessageInbox_unanswered_count(&msg->inbox) > before) {
+    const MessageServiceTickResult r = MessageService_after_tick(&ctx->psram_messages->service, core, now, spk);
+    if (r.became_unanswered) {
         printf("[BERICHT] onbeantwoord: iemand zocht contact en wacht op antwoord (lampje pulseert) -> [l]\n");
+    }
+    if (r.playback_finished) {
+        printf("[BERICHT] afspelen klaar (PLC-frames %" PRIu32 ")\n", r.playback_plc_frames);
     }
     if (PanelGesture_tick(&ic->msg_gesture, now) == GESTURE_LONG_PRESS) {
         mark_all_seen(ctx);
-    }
-
-    if (!MessagePlayer_is_active(&msg->player)) {
-        return;
-    }
-    if (live_audio_busy(core)) {
-        MessagePlayer_stop(&msg->player); /* Fades out on this frame */
-    }
-    PcmFrame_Owned play;
-    const PlayerFrameResult r = MessagePlayer_next_frame(&msg->player, &msg->inbox,
-                                                         IntercomCore_effective_volume(core), &play);
-    if (r == PLAYER_FRAME_IDLE) {
-        return;
-    }
-    for (size_t i = 0U; i < (size_t)UHURA_SAMPLES_PER_FRAME; ++i) {
-        const int32_t m = (int32_t)spk->samples[i] + (int32_t)play.samples[i];
-        spk->samples[i] = (int16_t)((m > 32767) ? 32767 : ((m < -32768) ? -32768 : m));
-    }
-    if (r == PLAYER_FRAME_FINISHED) {
-        printf("[BERICHT] afspelen klaar (PLC-frames %" PRIu32 ")\n", msg->player.plc_frames);
     }
 }
 
@@ -562,15 +510,16 @@ static void update_panel_leds(BringupTaskContext_Owned *ctx, IntercomCore_Owned 
     B4Intercom_Owned *ic = &ctx->rt->intercom;
     const TargetPeerMask heard = IntercomCore_audible_talkers(core);
     PanelLedStatus st = { .pulse_level = PanelLeds_pulse_level(now) };
-    const bool playing = ic->messages_ready && MessagePlayer_is_active(&ctx->psram_messages->player);
+    const MessageService_Owned *svc = &ctx->psram_messages->service;
+    const bool playing = ic->messages_ready && MessageService_is_playing(svc);
     for (uint8_t ch = 0U; ch < (uint8_t)NODE_PERSON_CHANNELS_MAX; ++ch) {
         NodeId node = {0};
         if (NodeConfig_channel_node(&ctx->rt->identity.config, (PersonChannel){ .index = ch }, &node)) {
             /* By NodeId: also pulses while that person is offline */
-            if (ic->messages_ready && MessageInbox_is_unanswered(&ctx->psram_messages->inbox, node)) {
+            if (ic->messages_ready && MessageService_is_unanswered(svc, node)) {
                 st.unanswered.bits = (uint16_t)(st.unanswered.bits | (1U << ch));
             }
-            if (playing && (ic->playing_node.val == node.val)) {
+            if (playing && (MessageService_playing_node(svc).val == node.val)) {
                 st.talking.bits = (uint16_t)(st.talking.bits | (1U << ch)); /* Her message plays */
             }
         }
@@ -648,10 +597,9 @@ NODISCARD bool BringupB4_intercom_start(BringupTaskContext_Owned *ctx) {
     PanelGesture_init(&ic->msg_gesture, (DurationMs){ .ms = UHURA_GESTURE_DEFAULT_LONG_MS });
     if (!ic->messages_ready) {
         /* Once per boot: messages survive [t]/[T]; RAM only, gone after power loss */
-        MessageInbox_init(&ctx->psram_messages->inbox, (MessageInboxConfigParams){
+        ic->messages_ready = (MessageService_init(&ctx->psram_messages->service, (MessageInboxConfigParams){
             .unanswered_after    = { .ms = UHURA_INBOX_DEFAULT_UNANSWERED_MS },
-            .conversation_window = { .ms = UHURA_INBOX_DEFAULT_CONVERSATION_MS } });
-        ic->messages_ready = (MessagePlayer_init(&ctx->psram_messages->player) == CODEC_OK);
+            .conversation_window = { .ms = UHURA_INBOX_DEFAULT_CONVERSATION_MS } }) == CODEC_OK);
         if (!ic->messages_ready) {
             printf("  ! Berichtenspeler: Opus-decoder init mislukt, berichten uit\n");
         }
@@ -841,7 +789,7 @@ void BringupB4_intercom_status(BringupTaskContext_Owned *ctx) {
     }
     printf("\n");
     if (ic->messages_ready) {
-        const MessageInbox_Owned *in = &ctx->psram_messages->inbox;
+        const MessageInbox_Owned *in = &ctx->psram_messages->service.inbox;
         MessageInfo mi;
         uint8_t n = 0U;
         while (MessageInbox_info_at(in, n, &mi)) {
@@ -851,7 +799,7 @@ void BringupB4_intercom_status(BringupTaskContext_Owned *ctx) {
                " | te kort %" PRIu32 " | rij vol %" PRIu32 "%s\n", (unsigned)n,
                (unsigned)MessageInbox_unanswered_count(in), MessageInbox_pool_used_bytes(in) / 1024U,
                in->evicted_audio, in->discarded_short, IntercomCore_rx_events_dropped(core),
-               MessagePlayer_is_active(&ctx->psram_messages->player) ? " | SPEELT AF" : "");
+               MessageService_is_playing(&ctx->psram_messages->service) ? " | SPEELT AF" : "");
     }
     BringupB5_status(ctx);
     reset_care_window(ic);

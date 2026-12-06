@@ -425,7 +425,7 @@ NODISCARD static bool earlier(const MessageInbox_Owned *ctx, uint8_t x, uint8_t 
     return (tx < ty) || ((tx == ty) && (x < y));
 }
 
-NODISCARD bool MessageInbox_info_at(const MessageInbox_Owned *ctx, uint8_t index, MessageInfo *out) {
+NODISCARD bool MessageInbox_handle_at(const MessageInbox_Owned *ctx, uint8_t index, MessageHandle *out) {
     assert(ctx != NULL);
     assert(out != NULL);
     for (uint8_t i = 0U; i < (uint8_t)UHURA_INBOX_MAX_MESSAGES; ++i) {
@@ -439,12 +439,24 @@ NODISCARD bool MessageInbox_info_at(const MessageInbox_Owned *ctx, uint8_t index
             }
         }
         if (rank == index) {
-            *out = ctx->slots[i].info;
+            *out = (MessageHandle){ .index = i, .generation = ctx->slots[i].generation };
             return true;
         }
     }
-    *out = (MessageInfo){0};
+    *out = (MessageHandle){0};
     return false;
+}
+
+NODISCARD bool MessageInbox_info_at(const MessageInbox_Owned *ctx, uint8_t index, MessageInfo *out) {
+    assert(ctx != NULL);
+    assert(out != NULL);
+    MessageHandle h;
+    if (!MessageInbox_handle_at(ctx, index, &h)) {
+        *out = (MessageInfo){0};
+        return false;
+    }
+    *out = ctx->slots[h.index].info;
+    return true;
 }
 
 NODISCARD uint32_t MessageInbox_pool_used_bytes(const MessageInbox_Owned *ctx) {
