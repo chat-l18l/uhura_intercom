@@ -245,3 +245,114 @@ In plaats van meteen "alles tegelijk" (Wi-Fi + I²S + I²C + versterker) op het 
 1. **ESP-IDF's `DRAM_ATTR` verrassing (`+98 KB` Flash-bloat):** Om onze `65 KB` lock-free audiobuffers (`SpscPcmRing_Owned`) gegarandeerd in interne SRAM te houden tijdens NVS-flash schrijfacties, hadden we ze eerst gemarkeerd met `DRAM_ATTR`. Een blik op `xtensa-esp32-elf-nm` liet zien dat `DRAM_ATTR` (`section(".dram1")`) nul-geïnitialiseerde structs niet in `.bss`, maar in **geïnitialiseerd Flash-`.data`** legt! Zonder `DRAM_ATTR` plaatst de linker gewone `static` variabelen keurig in intern `.dram0.bss` (`0x3ffbb510`) terwijl alléén `EXT_RAM_BSS_ATTR` naar PSRAM (`0x3f800000`) gaat — resultaat: **`98 KB` kleinere firmware (`423 KB`)** en **`203 KB` vrije DMA-SRAM**.
 2. **`libopus` C99 VLA's vs. FreeRTOS Task-Stacks (`addr2line` op `silk/NSQ_del_dec.c`):** Met `VAR_ARRAYS=1` gebruikt `libopus` géén `malloc()`, maar legt hij tijdelijke DSP-arrays (`GLOBAL_STACK_SIZE = 120 KB`) als C99 *Variable Length Arrays* midden op de FreeRTOS task-stack — precies de reden waarom *NASA Power of 10* VLA's (`-Wvla`) verbiedt! Met `NONTHREADSAFE_PSEUDOSTACK=1` + `CUSTOM_SUPPORT=1` gaven we `libopus` een eigen statische PSRAM-werkbank (en lieten `opus_alloc` hard op `abort()` klappen als bewijs van `0` `malloc`), waarmee er **`13,4 KB` vrije stackmarge** overbleef.
 3. **Van `33,4 ms` naar `11,96 ms` TX / `3,48 ms` RX op `240 MHz` Xtensa LX6:** De desktop-instelling (`Complexity 5`, `20 kHz` Fullband hybride SILK+CELT, Flash op `DIO` `40 MHz`) kostte op één `240 MHz` ESP32-core **`33,4 ms`** voor een frame van `20,0 ms`! Door een zuiver `ENCODER_PROFILE_MCU_SPEECH_FAST` profiel (`8 kHz` Wideband SILK HD-Speech, `Complexity 0`, met behoud van 100% LBRR FEC en volledige `48 kHz` draad-compatibiliteit met Windows/Linux) te combineren met **`80 MHz` `QIO` Flash + `80 MHz` Quad PSRAM**, dook de echte hardware-meting naar **`11,96 ms` TX (`59,7%` van 1 core)** en **`3,48 ms` RX (`17,3%` van 1 core)** — én herkende de gekalibreerde `10:1` spanningsdeler op `GPIO36` (`4,95 V`) automatisch dat het board op USB-C hing zodat het versterkervolume straks in Stap B2 veilig op `25%` begrensd wordt.
+
+---
+
+# CONCEPT-OPZET — nieuwe afleveringen (4–6 december 2026), nog in te vullen
+
+> **Voor de invullende agent:** dit is een raamwerk, nog geen lopende tekst.
+> - De **feiten en meetwaarden** hieronder zijn gecontroleerd tegen de hardwarelogs en tests van deze periode; neem ze letterlijk over.
+> - `[IN TE VULLEN]` = verhaal, foto of quote van Edwin.
+> - Achtergrond: `docs/DESIGN_ESP32_BRINGUP.md` (B2–B5), `docs/DESIGN_MESSAGES.md` (fase 1/1b) en de commits per aflevering.
+> - Toon zoals afleveringen 1–10: **menselijk probleem → valkuil → oplossing**, geen commit-opsomming.
+> - Per kanaal: **hexnut.net** = verhaal plus werkproces; **Elektor** = hardware, schema, meetwaarden, onderdelenlijst en een kader met valkuilen; **Fontys** = de ontwerpregels als lesstof.
+
+## Aflevering 11 (Elektor-hoofdstuk): Van printplaatje tot pratend kastje — ESP32 bring-up B2 t/m B4
+**Kernboodschap:** stap voor stap integreren, met een acceptatietest per stap, vindt de fouten die een *big bang* nooit laat zien.
+**Commits:** `6761769` `c8e1565` `191fe51` `f5a64d4` `32cbdfb` `b57fa42` `8dbd623` `708014a` `fd184d3`
+
+Verhaallijn met feiten:
+- **B2, versterker (TI TAS5805M):**
+  - opstarten precies volgens de datasheet (§7.5.3.1: Hi-Z → 5 ms → FAULTZ → volume → `FAULT_CLEAR` → Play), zonder "plop";
+  - **les:** we verwachtten `DIE_ID = 0x95`, maar dat is de TAS5825M. De TAS5805M geeft `0x00`, en de datasheet bevestigde het.
+  - Bewezen dat `PDN#` de chip echt uitschakelt.
+  - Een geïnjecteerde I²C-fout leidt tot een veilige toestand zonder reboot.
+- **B3, microfoons (2× ICS-43434):** Opus-lus op de ESP32: encode gem. **7,4 ms**, decode **2,7 ms**, **85 B** per pakket van 20 ms.
+- **B4, wifi + identiteit + fabrieksreset:**
+  - **Antenne:** de WROVER-**IE** heeft een externe antenne nodig. Zonder antenne −90 dBm en 229 verzendfouten op ~1060 pakketten; met antenne **−61 tot −65 dBm, 0 fouten**.
+  - **Raadsel van 15 pakketten:** unicast-ontvangst stopte na precies 15 pakketten. Oorzaak: A-MPDU-aggregatie bij ontvangst. Oplossing: `CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=n`; daarna ~50 pakketten per seconde (spraakpakketten van ±130 B hebben niets aan aggregatie).
+  - **Flash schrijven = stilte:** 20 NVS-writes tijdens audio kostten samen 34 ms (de langste 2,2 ms) en gaven een **gat van 60 ms** in de speaker. Sindsdien de regel: nooit naar flash schrijven tijdens een gesprek (invariant #3).
+  - **Fabrieksreset achter pincode 1234:** het "knieoperatie-scenario". Een kastje verhuist tijdelijk naar het nachtkastje van iemand die slecht ter been is, en moet daarna volledig schoon zijn. Daarom wordt de NVS-partitie fysiek gewist en daarna gecontroleerd op 0xFF (invariant #7).
+- **B4c, welzijnsoproep op echte hardware:**
+  - het venster sloot na 18,05 s (beller sprak weer), 28,40 s en 5,08 s (SW4), en **vanzelf na 30,10 s** = 120 ms voortoon + exact 30,0 s open microfoon;
+  - het kloppen op een deur was hoorbaar; de far-field-AGC stond op ×14–×16;
+  - de CPU piekte op 25,5 ms per frame van 20 ms, opgevangen door de ringbuffer (0 overruns).
+- Kader **"Datasheets offline"**: het hele archief staat in `docs/datasheets/` voor studenten. `[IN TE VULLEN: waarom dat voor onderwijs telt]`
+
+`[IN TE VULLEN: foto Louder-ESP32 met antenne, foto meetopstelling, schermafdruk van een logregel]`
+
+## Aflevering 12 (Elektor plus blog): Knoppen en lampjes voor oma — MCP23017, WS2812 en één rode LED die nooit mag liegen
+**Kernboodschap:** voor een privacylampje kies je bewust voor een domme LED.
+**Commits:** `c209806` `113c436` `cdf53e3`
+
+- **Keuze:** knoppen via een MCP23017 (I²C, tot 14 knoppen); statuslampjes als **WS2812B-keten** op één pin (`GPIO12`).
+  - Voordelen: kleur en helderheid worden instellingen (een **nachtstand** naast het bed, een palet voor kleurenblinden), en er kunnen grote 8 mm LEDs of arcadeknoppen in.
+- **De rode MIC AAN-LED blijft een losse LED op een eigen pin.** Een WS2812-keten is serieel: één kapotte LED en alles erachter klopt niet meer, en de kleur is alleen software. Het privacylampje schakelt op exact het punt waar de microfoon opengaat, en **brandt voordat het eerste pakket het huis verlaat**.
+- **Datasheetvondst:** ons archief bevatte MCP23017 revisie C (2016). Revisie D (juni 2022) zegt: **GPA7/GPB7 zijn "output only"**. Wie een oude datasheet gebruikt, soldeert daar een knop die niet werkt.
+- **Elektronica-details:**
+  - 74AHCT1G125 als niveau-omzetter van 3,3 V naar 5 V;
+  - RESET en A0–A2 moeten extern vastgelegd zijn;
+  - ongebruikte pinnen zijn **ingangen met pull-up**, zodat een later gesoldeerde knop niets kortsluit;
+  - het hele LED-frame past in het RMT-geheugen van de ESP32 (21 LEDs × 24 = 504 ≤ 512 symbolen), zodat een flash-write nooit een bit kan uitrekken.
+- **Stroomplafond in software:** een wit lampentest-frame zou ±90 mA vragen; op USB wordt dat begrensd tot **59 mA** (budget 60 mA).
+- **De WS2812B-datasheet noemt geen stroom per LED.** Dat wordt dus een meetwaarde en geen aanname. `[IN TE VULLEN: meting met multimeter via menu [E]]`
+- **Gedrag:**
+  - de eerste ingedrukte knop wint;
+  - de knop van iemand die offline is, geeft een lage **bonk** (G4 → C4) en verstuurt niets;
+  - een spreekknop kan nooit "blijven hangen" als het paneel losraakt (fail-safe: alles los);
+  - knop → persoon ligt vast in het kastje (NodeId), nooit op ontdekvolgorde.
+
+`[IN TE VULLEN: aansluitschema/tabel paneel, foto gesoldeerd paneel, onderdelenlijst]`
+
+## Aflevering 13 (blog, kernverhaal): "Zus wacht op antwoord" — gemiste berichten zonder het protocol te breken
+**Kernboodschap:** je even uit de kamer → het bericht van zus gemist. Hoe voeg je dat toe zonder de live-spraak aan te raken?
+**Commits:** `e269174` `145338a` `3d21ce4`
+
+- **Ontwerpbesluit:** *live intercom* en *spraakbericht* zijn twee diensten. Het live pad (jitterbuffer, spreek/luister-regeling, welzijnsvenster) blijft ongewijzigd, en fase 1 heeft **geen protocolwijziging** nodig.
+- **De menselijke inbreng (een quote waard):** het eerste ontwerp zou bij elk normaal gesprek de **laatste spreker** een melding laten achterlaten. Edwin zag dat direct ("ik spreek met ma, ma zegt 'einde bericht'... komt mijn intercom dan op 'missed call' te staan?"). Oplossing: de **gespreksregel**: alleen een bericht dat een gesprek *opent* (2 minuten geen contact) en binnen 60 s geen antwoord krijgt, telt als "onbeantwoord". Beide tijden zijn lokale instellingen, geen protocol.
+- **Paars pulseren** wordt de *ene* knipperbetekenis: "iemand zocht contact en wacht op antwoord". De eis "geen knippercodes" is bewust aangepast.
+- **Privacyvondst tijdens het bouwen:** de audio uit ma's kamer tijdens het welzijnsvenster ging de lucht in **zonder** start-signaal en zonder welzijnsvlag. Een naïeve inbox zou het kloppen in haar kamer als "bericht" hebben bewaard. Opgelost in de kern: alleen een gewone spreekbeurt met een eigen start mag bewaard worden. Een test bewijst: nul berichten na een volledig welzijnsvenster.
+- **Regels:**
+  - alleen in RAM, nooit in flash;
+  - elke manier van wissen overschrijft de audiobytes;
+  - beluisterde berichten verdwijnen na 24 uur;
+  - nummers voor fase 2/3 (ontvangstbevestiging, berichten bewaren en later afleveren) zijn alvast **gereserveerd** in het protocol.
+- **Hardwaretest:**
+  - 4 berichten van "zus" → één wachtende persoon, 44 KB;
+  - terugluisteren foutloos (0 verborgen gaten);
+  - terugpraten wist de melding;
+  - het normale gesprek gaf aan geen van beide kanten een melding.
+
+`[IN TE VULLEN: scenario-illustratie (keuken / gang / telefoon in de zak), schermafdruk berichtenlijst]`
+
+## Aflevering 14 (blog plus Fontys): Waarom je Windows-melding niet verschijnt — en een eigen meldingsvenster van 80 regels
+**Kernboodschap:** "Windows zegt OK" betekent niet "de gebruiker ziet het". Meet en toon het, en bouw een terugval.
+**Commits:** `26b5138` `dc92937`
+
+- `Shell_NotifyIconW` gaf **"ok 1/1"** (aangenomen), maar er verscheen geen ballon en geen pictogram, ook niet met "niet storen" uit. Op Windows 11 belanden nieuwe systeemvakpictogrammen vaak verborgen.
+- **Aanpak:** eerst diagnose zichtbaar maken (status in het venster, `F9` = testmelding), daarna een **eigen meldingsvenster**: rechtsonder, altijd bovenop, **neemt geen focus over** (de spatiebalk om te spreken blijft werken), paarse pulserende rand, verdwijnt zodra je antwoordt.
+- **Gebruikersfeedback uit de test:** "Terugpraten" deed zichtbaar niets (het selecteerde alleen het doel). Het is nu **ingedrukt houden = terugpraten**, net als op het kastje.
+- **Gedeelde kern:** dezelfde `MessageService` draait op de ESP32 en in `uhura.exe`, dus de regels staan op één plek. Windows krijgt één geheugenarena (`VirtualAlloc`) bij het opstarten, gewist bij afsluiten. De microfoon blijft dicht tijdens het afspelen (Defender en het microfoonicoon blijven stil).
+- **Feit:** `uhura.exe` blijft statisch gelinkt (±1,0 MB), alleen met Windows-systeem-DLL's. `[IN TE VULLEN: actualiseer het "800 KB" uit aflevering 5]`
+
+`[IN TE VULLEN: schermafbeelding uhura.exe met paarse rij en meldingsvenster]`
+
+## Aflevering 15 (Fontys / werkproces): Mens en agent in het lab
+**Kernboodschap:** de agent bouwt en meet; de mens brengt de situatie, het oordeel en de stekker.
+
+- **Ontwerp eerst, dan code** (AGENTS.md):
+  - elke stap begint met een ontwerp en keuzes met een advies, en gaat pas verder na goedkeuring;
+  - daarna een test per stap op de hardware;
+  - vondsten die zo boven kwamen: de privacylek in het welzijnsvenster, de gespreksregel, de datasheetrevisie.
+- **Tests op de host:** 28 deterministische tests, die op Linux én als Windows-`.exe` draaien (vanuit WSL), plus Debug-runs met asserts aan. Een property-test vond een deling door nul in het stroomplafond.
+- **Praktische trucs:**
+  - USB-doorgifte naar WSL (`usbipd`);
+  - een logger die toetsen doorgeeft via een named pipe: de poort opnieuw openen reset het board en wist de berichten in RAM;
+  - nooit een poort openen die de gebruiker in minicom heeft (`fuser`-controle).
+- **Eerlijke missers als leermoment:**
+  - een wifi-netwerk dat uit stond werd eerst niet opgemerkt;
+  - een test die te zwak geformuleerd was, is aangescherpt.
+
+  `[IN TE VULLEN: Edwins kijk op samenwerken met een agent]`
+
+---
