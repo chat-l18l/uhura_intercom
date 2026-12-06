@@ -1,6 +1,6 @@
 # Functie-ontwerp: gemiste oproepen, terugluisteren en spraakberichten
 
-**Status:** **fase 1 gebouwd** (2026-12-06, host-getest Linux/Windows, ESP32-firmware bouwt; hardwaretest volgt). Fases 2–4 zijn ontwerp. De nummers van pakketsoorten en de vlagbits van het baken zijn **gereserveerd** (§6).
+**Status:** **fase 1 gebouwd en op de hardware getest** (2026-12-06: A6.1, A6.2, A6.3 en A6.7 geslaagd zonder paneel; paneel en welzijnstest A6.4 volgen). Fases 2–4 zijn ontwerp. De nummers van pakketsoorten en de vlagbits van het baken zijn **gereserveerd** (§6).
 **Aanleiding:** je loopt even de kamer uit en precies dan praat zus via het kastje. Dat bericht mis je helemaal, en je ziet ook niet dát iemand je zocht. In de Windows 11- en Android-app speelt hetzelfde: het geluid staat niet altijd aan, en de telefoon zit in je broekzak.
 
 ---
@@ -112,14 +112,27 @@
 - `test_rx_talk_tracker`, `test_message_inbox` (13 scenario's, waaronder "de laatste spreker geeft geen melding", "laat antwoord", "twee openers", All-Call, ring-overschrijving en instelbare tijden), `test_message_player`, `test_panel_gesture`, pulsen in `test_panel_leds`, en de privacycontrole in `test_care_listen`.
 - Resultaat: Linux **27/27** (Debug met asserts en Release) en Windows **27/27**. De ESP32-build is schoon.
 
+**Op de hardware (2026-12-06, Louder zonder paneel, `uhura.exe` als "zus", wifi −60 dBm):**
+- Opstarten: 1,8 MB PSRAM vrij na de berichtenarena van 1,2 MB. `[l]` leeg, `[m]` zonder berichten → bonk.
+- **A6.1 ✓** Zus sprak 4× (1,2–6,3 s) zonder antwoord.
+  - `[BERICHT] onbeantwoord: iemand zocht contact en wacht op antwoord`.
+  - `[l]`: 4 berichten, alle "opent gesprek", samen **één** onbeantwoorde persoon; 44 KB buffer.
+  - Een te korte druk (< 0,4 s) werd niet bewaard (`te kort 1`).
+- **A6.2 ✓** `[m]` speelde het oudste bericht (1,52 s, 0 PLC-frames). De gebruiker hoorde het uit het kastje, en het bericht stond daarna op "beluisterd".
+- **A6.3 ✓** SW4-antwoord (aan ALLEN) → `onbeantwoord: 0`. De berichten 2–4 bleven "NIEUW" (niet afgespeeld). Dat is correct: terugpraten is niet hetzelfde als beluisteren.
+- **A6.7 ✓** Het normale gesprek: eerst SW4 → zus, daarna antwoordde zus via `uhura.exe` (5,02 s).
+  - Haar bericht werd ingedeeld als **"antwoord"** (geen opener), dus de 60 s-teller startte niet.
+  - Daarna 60 s lang `onbeantwoord 0`, en 0 meldingen.
+- Ring-fouten: rij vol 0, overschreven 0. LEDs: 7994 frames, 0 fouten.
+
 **Nog te doen op hardware:**
-- **A6.1:** zus praat via `uhura.exe` en niemand antwoordt → na 60 s pulseert haar LED (zonder paneel: de melding plus `[l]`).
-- **A6.2:** `[m]` of de berichtenknop speelt het bericht; een live gesprek breekt af.
-- **A6.3:** terugpraten → het pulseren stopt.
+- **A6.1 (paneel):** het paarse pulseren zelf zien, zodra het paneel gesoldeerd is.
+- **A6.2 (rest):** een live gesprek breekt het afspelen af; de berichtenknop zelf.
+
 - **A6.4:** na een welzijnsoproep is er geen bericht bijgekomen.
 - **A6.5:** 2 s ingedrukt → alles uit.
 - **A6.6:** de 11e opname duwt de oudste eruit; het lampje blijft.
-- **A6.7:** het normale gespreksscenario geeft aan geen van beide kanten een melding.
+
 
 ### 5.2 Fase 3: betrouwbare overdracht (schets)
 - Overdracht in de bestaande v2-AEAD. **De crypto verandert niet**: elke (her)verzending krijgt een nieuwe `PacketCounter`, dus het anti-replayvenster blijft gewoon werken.
