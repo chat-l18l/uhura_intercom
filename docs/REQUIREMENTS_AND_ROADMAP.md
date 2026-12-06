@@ -17,9 +17,10 @@ Het einddoel op hardware is géén ingewikkelde computer of smartphone-app, maar
 
 1. **Direct aan in seconden (< 2,5 s), niet in minuten:** Stroom erop = binnen een kwart seconde branden de statuslampjes en binnen ~2 seconden is Wi-Fi verbonden en kan er gesproken worden vanuit de lokale peer-cache.
 2. **Luid, helder en verstaanbaar geluid:** Voldoende akoestisch vermogen (I2S DAC/versterker), automatische volumeregeling (AGC/limiter zodat zachte en luide sprekers even duidelijk binnenkomen), filtering voor spraakverstaanbaarheid, en géén inschakel-plop.
-3. **Eén Knop = Eén Persoon, Eén Lampje = Eén Betekenis:** Grote fysieke knoppen en losse LEDs via een **I2C GPIO-expander (`MCP23017`)**. Geen menu's, geen touchscreens, geen onbegrijpelijke knippercodes:
+3. **Eén Knop = Eén Persoon, Eén Lampje = Eén Betekenis:** Grote fysieke knoppen en losse LEDs via een **I2C GPIO-expander (`MCP23017`)**. Geen menu's, geen touchscreens, geen onbegrijpelijke knippercodes. **Knipperen (langzaam pulseren) heeft precies één betekenis: iemand zocht contact en wacht op antwoord** (zie `DESIGN_MESSAGES.md`):
    - **Groen bij naam:** Deze persoon is bereikbaar (online).
    - **Geel/Wit bij naam:** Deze persoon praat nú tegen jou.
+   - **Paars pulserend bij naam:** Deze persoon zocht contact en wacht op antwoord (verdwijnt zodra je terugpraat, of met "alles gezien").
    - **Rood centraal ("MIC AAN"):** Jouw microfoon staat nu open (100% duidelijke privacy-indicatie).
    - **Systeemlampje:** Verbinding met netwerk is in orde.
 4. **Licht & Simpel blijven:** De hele kern compileert op een pc in ~2 seconden, gebruikt nul dynamische geheugenallocatie (`malloc`/`free`), en blijft vrij van zware frameworks.

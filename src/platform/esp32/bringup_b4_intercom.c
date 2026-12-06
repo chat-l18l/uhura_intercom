@@ -267,9 +267,163 @@ NODISCARD static StationId resolve_channel(BringupTaskContext_Owned *ctx, Interc
     return st;
 }
 
+/* ---- Messages phase 1 (docs/DESIGN_MESSAGES.md) ---------------------- */
+
+NODISCARD static const char *peer_name(const IntercomCore_Owned *core, NodeId node) {
+    StationId st = { .id = 0U };
+    if ((IntercomCore_find_peer_by_node_id(core, node, &st) == CORE_OK) && StationId_is_valid(st)) {
+        return core->peers[st.id - 1U].name;
+    }
+    return "?";
+}
+
+/* Our own talk START/STOP -> inbox (conversation rule), using the NodeIds of the
+ * stations we actually talk to. A talk always stops message playback. */
+static void note_local_talk(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core,
+                            LocalTalkPhase phase, TargetPeerMask requested) {
+    B4Intercom_Owned *ic = &ctx->rt->intercom;
+    if (!ic->messages_ready) {
+        return;
+    }
+    if (phase == LOCAL_TALK_STARTED) {
+        const TargetPeerMask sel = IntercomCore_selected_targets(core);
+        ic->talk_everyone   = (requested.bits == TargetPeerMask_all().bits);
+        ic->talk_node_count = 0U;
+        for (uint8_t id = 1U; id <= (uint8_t)UHURA_MAX_PEERS; ++id) {
+            const PeerInfo *pi = &core->peers[id - 1U];
+            if (TargetPeerMask_contains(sel, (StationId){ .id = id }) && pi->is_configured) {
+                ic->talk_nodes[ic->talk_node_count] = pi->node_id;
+                ic->talk_node_count = (uint8_t)(ic->talk_node_count + 1U);
+            }
+        }
+        MessagePlayer_stop(&ctx->psram_messages->player);
+    }
+    MessageInbox_on_local_talk(&ctx->psram_messages->inbox, (LocalTalkParams){
+        .phase    = phase,
+        .targets  = { .ids = ic->talk_nodes, .count = ic->talk_node_count },
+        .everyone = ic->talk_everyone,
+        .now      = now_us()
+    });
+}
+
+NODISCARD static bool live_audio_busy(const IntercomCore_Owned *core) {
+    return (IntercomCore_active_talkers(core).bits != 0U) ||
+           (DuplexGate_state(&core->duplex_gate) != DUPLEX_STATE_LISTENING);
+}
+
+/* Messages button short press / [m]: oldest unheard, else replay the newest */
+static void play_next_message(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core) {
+    B4Intercom_Owned *ic = &ctx->rt->intercom;
+    EspPsramMessagesArena_Owned *msg = ctx->psram_messages;
+    if (!ic->messages_ready) {
+        return;
+    }
+    if (live_audio_busy(core)) {
+        printf("[BERICHT] er is live geluid: live gaat voor, later opnieuw proberen\n");
+        return;
+    }
+    MessageHandle h;
+    MessageInfo info;
+    if (!MessageInbox_next_to_play(&msg->inbox, &h) || !MessageInbox_info(&msg->inbox, h, &info)) {
+        DuplexGate_trigger_unreachable_chime(&core->duplex_gate);
+        printf("[BERICHT] geen berichten -> bonk\n");
+        return;
+    }
+    MessagePlayer_start(&msg->player, h);
+    MessageInbox_mark_heard(&msg->inbox, h);
+    ic->playing_node = info.sender;
+    const uint64_t age_s = (now_us().us - info.started.us) / 1000000ULL;
+    printf("[BERICHT] speelt af: %s (%s), %u.%02u s, %" PRIu64 " s geleden%s%s\n",
+           peer_name(core, info.sender), CryptoIdentity_format_node_code(info.sender).chars,
+           (unsigned)(info.frames.count / 50U), (unsigned)((info.frames.count % 50U) * 2U), age_s,
+           info.all_call ? ", aan iedereen" : "", info.incomplete ? ", onvolledig" : "");
+}
+
+static void mark_all_seen(BringupTaskContext_Owned *ctx) {
+    if (!ctx->rt->intercom.messages_ready) {
+        return;
+    }
+    MessageInbox_mark_all_seen(&ctx->psram_messages->inbox);
+    printf("[BERICHT] alles gezien: geen knipperende lampjes meer\n");
+}
+
+static void list_messages(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core) {
+    const MessageInbox_Owned *in = &ctx->psram_messages->inbox;
+    if (!ctx->rt->intercom.messages_ready) {
+        printf("  Berichten niet actief.\n");
+        return;
+    }
+    const uint64_t now = now_us().us;
+    printf("\n[l] Berichten (oudste eerst), onbeantwoord: %u persoon/personen, buffer %" PRIu32 "/%u KB\n",
+           (unsigned)MessageInbox_unanswered_count(in), MessageInbox_pool_used_bytes(in) / 1024U,
+           (unsigned)(UHURA_INBOX_POOL_BYTES / 1024U));
+    MessageInfo info;
+    uint8_t i = 0U;
+    for (; MessageInbox_info_at(in, i, &info); ++i) {
+        printf("  %u. %-16s %u.%02u s  %4" PRIu64 " s geleden  %s%s%s%s%s\n", (unsigned)(i + 1U),
+               peer_name(core, info.sender), (unsigned)(info.frames.count / 50U),
+               (unsigned)((info.frames.count % 50U) * 2U), (now - info.started.us) / 1000000ULL,
+               info.opener ? "opent gesprek" : "antwoord",
+               info.heard ? ", beluisterd" : ", NIEUW", info.all_call ? ", aan iedereen" : "",
+               info.audio_available ? "" : ", audio overschreven", info.incomplete ? ", onvolledig" : "");
+    }
+    if (i == 0U) {
+        printf("  (geen berichten)\n");
+    }
+    for (uint8_t k = 0U; k < (uint8_t)UHURA_INBOX_MAX_PEERS; ++k) {
+        const InboxPeerState *p = &in->peers[k];
+        if (p->in_use && p->unanswered) {
+            printf("  ONBEANTWOORD: %s (%s) wacht op antwoord\n", peer_name(core, p->node),
+                   CryptoIdentity_format_node_code(p->node).chars);
+        }
+    }
+}
+
+/* After the core tick: received talks -> inbox, deadlines, gestures, playback.
+ * Playback is mixed into this frame's speaker output; live audio always wins. */
+static void messages_iteration(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core,
+                               MonotonicTimeUs now, PcmFrame_Owned *spk) {
+    B4Intercom_Owned *ic = &ctx->rt->intercom;
+    EspPsramMessagesArena_Owned *msg = ctx->psram_messages;
+    if (!ic->messages_ready) {
+        return;
+    }
+    RxTalkEvent_Owned ev;
+    while (IntercomCore_pop_rx_event(core, &ev)) {
+        MessageInbox_on_rx_event(&msg->inbox, &ev, now);
+    }
+    const uint8_t before = MessageInbox_unanswered_count(&msg->inbox);
+    MessageInbox_tick(&msg->inbox, now);
+    if (MessageInbox_unanswered_count(&msg->inbox) > before) {
+        printf("[BERICHT] onbeantwoord: iemand zocht contact en wacht op antwoord (lampje pulseert) -> [l]\n");
+    }
+    if (PanelGesture_tick(&ic->msg_gesture, now) == GESTURE_LONG_PRESS) {
+        mark_all_seen(ctx);
+    }
+
+    if (!MessagePlayer_is_active(&msg->player)) {
+        return;
+    }
+    if (live_audio_busy(core)) {
+        MessagePlayer_stop(&msg->player); /* Fades out on this frame */
+    }
+    PcmFrame_Owned play;
+    const PlayerFrameResult r = MessagePlayer_next_frame(&msg->player, &msg->inbox,
+                                                         IntercomCore_effective_volume(core), &play);
+    if (r == PLAYER_FRAME_IDLE) {
+        return;
+    }
+    for (size_t i = 0U; i < (size_t)UHURA_SAMPLES_PER_FRAME; ++i) {
+        const int32_t m = (int32_t)spk->samples[i] + (int32_t)play.samples[i];
+        spk->samples[i] = (int16_t)((m > 32767) ? 32767 : ((m < -32768) ? -32768 : m));
+    }
+    if (r == PLAYER_FRAME_FINISHED) {
+        printf("[BERICHT] afspelen klaar (PLC-frames %" PRIu32 ")\n", msg->player.plc_frames);
+    }
+}
+
 static void apply_talk(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core, TalkButtonId b,
                        TalkAction act, bool was_answering) {
-    (void)ctx;
     switch (act.kind) {
         case TALK_ACTION_START: {
             if (act.abort_care_window) {
@@ -282,6 +436,7 @@ static void apply_talk(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core, 
             IntercomCore_set_targets(core, act.targets);
             IntercomCore_set_ptt_command(core, (PttCommandParams){ .button = PTT_PRESSED,
                                                                    .call_kind = CALL_KIND_NORMAL_PTT });
+            note_local_talk(ctx, core, LOCAL_TALK_STARTED, act.targets);
             printf("[B4 PTT] >>> SPREKEN (");
             print_talk_source(b);
             printf(") -> doel: ");
@@ -292,6 +447,7 @@ static void apply_talk(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core, 
         case TALK_ACTION_STOP:
             IntercomCore_set_ptt_command(core, (PttCommandParams){ .button = PTT_RELEASED,
                                                                    .call_kind = CALL_KIND_NORMAL_PTT });
+            note_local_talk(ctx, core, LOCAL_TALK_ENDED, TargetPeerMask_none());
             printf("[B4 PTT] luisteren (");
             print_talk_source(b);
             printf(" los)%s\n", was_answering ? " -> antwoord aan beller klaar, volgende druk weer normaal" : "");
@@ -350,10 +506,12 @@ static void handle_panel(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core
     const PanelButtonEvents ev = BringupB5_sample(ctx, &lost);
     if (lost) {
         const TalkAction act = TalkArbiter_on_panel_lost(&ic->talk);
+        PanelGesture_cancel(&ic->msg_gesture);
         if (act.kind == TALK_ACTION_STOP) {
             printf("[B5 PANEEL] paneel kwijt tijdens spreken: microfoon dicht (fail-safe)\n");
             IntercomCore_set_ptt_command(core, (PttCommandParams){ .button = PTT_RELEASED,
                                                                    .call_kind = CALL_KIND_NORMAL_PTT });
+            note_local_talk(ctx, core, LOCAL_TALK_ENDED, TargetPeerMask_none());
         }
         return;
     }
@@ -363,9 +521,16 @@ static void handle_panel(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core
     }
     /* Releases first, so switching buttons within one sample works */
     for (uint8_t i = 0U; i < map->button_count; ++i) {
-        if (PanelButtonMask_contains(ev.released, (PanelButtonIndex){ .index = i })) {
-            talk_release(ctx, core, (TalkButtonId){ .source = TALK_BUTTON_PANEL, .panel_button = { .index = i } });
+        if (!PanelButtonMask_contains(ev.released, (PanelButtonIndex){ .index = i })) {
+            continue;
         }
+        if (map->buttons[i].role == PANEL_BUTTON_ROLE_MESSAGES) {
+            if (PanelGesture_on_release(&ic->msg_gesture, now) == GESTURE_SHORT_PRESS) {
+                play_next_message(ctx, core);
+            }
+            continue;
+        }
+        talk_release(ctx, core, (TalkButtonId){ .source = TALK_BUTTON_PANEL, .panel_button = { .index = i } });
     }
     for (uint8_t i = 0U; i < map->button_count; ++i) {
         if (!PanelButtonMask_contains(ev.pressed, (PanelButtonIndex){ .index = i })) {
@@ -373,6 +538,10 @@ static void handle_panel(BringupTaskContext_Owned *ctx, IntercomCore_Owned *core
         }
         const TalkButtonId id = { .source = TALK_BUTTON_PANEL, .panel_button = { .index = i } };
         const PanelButtonDef *def = &map->buttons[i];
+        if (def->role == PANEL_BUTTON_ROLE_MESSAGES) {
+            PanelGesture_on_press(&ic->msg_gesture, now); /* Not a talk button */
+            continue;
+        }
         TalkPressParams press = { .button = id, .kind = TALK_TO_TARGETS, .targets = TargetPeerMask_all() };
         if (def->role == PANEL_BUTTON_ROLE_PERSON) {
             const StationId st = resolve_channel(ctx, core, def->person_channel);
@@ -392,8 +561,19 @@ static void update_panel_leds(BringupTaskContext_Owned *ctx, IntercomCore_Owned 
                               MonotonicTimeUs now, WifiStatus link) {
     B4Intercom_Owned *ic = &ctx->rt->intercom;
     const TargetPeerMask heard = IntercomCore_audible_talkers(core);
-    PanelLedStatus st = {0};
+    PanelLedStatus st = { .pulse_level = PanelLeds_pulse_level(now) };
+    const bool playing = ic->messages_ready && MessagePlayer_is_active(&ctx->psram_messages->player);
     for (uint8_t ch = 0U; ch < (uint8_t)NODE_PERSON_CHANNELS_MAX; ++ch) {
+        NodeId node = {0};
+        if (NodeConfig_channel_node(&ctx->rt->identity.config, (PersonChannel){ .index = ch }, &node)) {
+            /* By NodeId: also pulses while that person is offline */
+            if (ic->messages_ready && MessageInbox_is_unanswered(&ctx->psram_messages->inbox, node)) {
+                st.unanswered.bits = (uint16_t)(st.unanswered.bits | (1U << ch));
+            }
+            if (playing && (ic->playing_node.val == node.val)) {
+                st.talking.bits = (uint16_t)(st.talking.bits | (1U << ch)); /* Her message plays */
+            }
+        }
         const StationId station = resolve_channel(ctx, core, ch);
         if (!StationId_is_valid(station)) {
             continue;
@@ -415,6 +595,7 @@ void BringupB4_intercom_print_menu(void) {
     printf("  SW4 ingedrukt houden = spreken naar het doel (standaard ALLEN)\n");
     printf("  Paneel: persoonknop = alleen die persoon ([b] koppelen), iedereen-knop = ALLEN;\n");
     printf("          elke knop tijdens een luistervenster = alleen de beller antwoorden\n");
+    printf("  Berichten: [m] volgende afspelen   [M] alles gezien   [l] lijst  (paneel: berichtenknop)\n");
     printf("  [0] iedereen   [1]-[9] post aan/uit als doel   [p] posten   [+]/[-] volume\n");
     printf("  [x] luistervenster afbreken   [i] info   [F] fabrieksreset   [t] intercom stoppen\n");
     printf("  Tests: [R] Wi-Fi verbreken+herstel meten   [N] NVS-write tijdens audio meten\n");
@@ -464,6 +645,17 @@ NODISCARD bool BringupB4_intercom_start(BringupTaskContext_Owned *ctx) {
     ic->all_call = true;
     ic->sw4_targets = TargetPeerMask_none();
     TalkArbiter_init(&ic->talk);
+    PanelGesture_init(&ic->msg_gesture, (DurationMs){ .ms = UHURA_GESTURE_DEFAULT_LONG_MS });
+    if (!ic->messages_ready) {
+        /* Once per boot: messages survive [t]/[T]; RAM only, gone after power loss */
+        MessageInbox_init(&ctx->psram_messages->inbox, (MessageInboxConfigParams){
+            .unanswered_after    = { .ms = UHURA_INBOX_DEFAULT_UNANSWERED_MS },
+            .conversation_window = { .ms = UHURA_INBOX_DEFAULT_CONVERSATION_MS } });
+        ic->messages_ready = (MessagePlayer_init(&ctx->psram_messages->player) == CODEC_OK);
+        if (!ic->messages_ready) {
+            printf("  ! Berichtenspeler: Opus-decoder init mislukt, berichten uit\n");
+        }
+    }
     ic->window_rx_base     = NetUdp_stats(&ic->net).audio_rx;
     ic->window_spk_peak_db = -(int16_t)PCM_METER_FLOOR_DB;
     ic->window_heard       = 0U;
@@ -587,6 +779,7 @@ void BringupB4_intercom_iteration(BringupTaskContext_Owned *ctx) {
     const DbfsLevel spk_peak = PcmMeter_measure(PcmFrame_loan(&spk)).peak;
     ic->window_spk_peak_db = (spk_peak.db > ic->window_spk_peak_db) ? spk_peak.db : ic->window_spk_peak_db;
     ic->window_heard = (uint16_t)(ic->window_heard | IntercomCore_audible_talkers(core).bits);
+    messages_iteration(ctx, core, now, &spk);
     push_speaker(ctx, &spk);
     update_panel_leds(ctx, core, now, link); /* Red lamp on before this frame's packets leave */
     drain_tx(ctx, core);
@@ -647,6 +840,19 @@ void BringupB4_intercom_status(BringupTaskContext_Owned *ctx) {
                (unsigned)ic->care_listener.id);
     }
     printf("\n");
+    if (ic->messages_ready) {
+        const MessageInbox_Owned *in = &ctx->psram_messages->inbox;
+        MessageInfo mi;
+        uint8_t n = 0U;
+        while (MessageInbox_info_at(in, n, &mi)) {
+            ++n;
+        }
+        printf("           berichten %u, onbeantwoord %u, buffer %" PRIu32 " KB | overschreven %" PRIu32
+               " | te kort %" PRIu32 " | rij vol %" PRIu32 "%s\n", (unsigned)n,
+               (unsigned)MessageInbox_unanswered_count(in), MessageInbox_pool_used_bytes(in) / 1024U,
+               in->evicted_audio, in->discarded_short, IntercomCore_rx_events_dropped(core),
+               MessagePlayer_is_active(&ctx->psram_messages->player) ? " | SPEELT AF" : "");
+    }
     BringupB5_status(ctx);
     reset_care_window(ic);
     ic->window_rx_base     = ns.audio_rx;
@@ -713,6 +919,15 @@ void BringupB4_intercom_handle_key(BringupTaskContext_Owned *ctx, B4Network_Owne
             return;
         case 'p': case 'P':
             print_peers(ctx);
+            return;
+        case 'm':
+            play_next_message(ctx, core);
+            return;
+        case 'M':
+            mark_all_seen(ctx);
+            return;
+        case 'l': case 'L':
+            list_messages(ctx, core);
             return;
         case '+': case '=': case '-': case '_': {
             const bool up = (key.ch == '+' || key.ch == '=');

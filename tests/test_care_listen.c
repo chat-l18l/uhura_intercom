@@ -265,6 +265,18 @@ int main(void) {
 
     TEST_CHECK(edwin_heard_energy > 500000);
     TEST_CHECK(buurman_heard_energy == 0); /* Exclusive privacy to Edwin! */
+
+    /* Messages phase 1, rule 1: Care audio is NEVER offered for storing. Not the
+     * caller's care call on Ma's boxes, not Ma's knocking (auto-reply) at Edwin. */
+    for (size_t i = 0U; i < 4U; ++i) {
+        RxTalkEvent_Owned ev;
+        uint32_t events = 0U;
+        while (IntercomCore_pop_rx_event(nodes[i], &ev)) {
+            ++events;
+        }
+        TEST_CHECK(events == 0U);
+        TEST_CHECK(IntercomCore_rx_events_dropped(nodes[i]) == 0U);
+    }
     TEST_CHECK(upstairs_flagged_audible);
     TEST_CHECK(!downstairs_flagged_audible);
 

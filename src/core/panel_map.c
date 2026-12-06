@@ -32,6 +32,10 @@ NODISCARD PanelMapError PanelPinMap_validate(const PanelPinMap *map) {
         if ((used & pin_bit(b->pin)) != 0U) {
             return PANEL_MAP_ERR_DUPLICATE_PIN;
         }
+        if ((b->role != PANEL_BUTTON_ROLE_PERSON) && (b->role != PANEL_BUTTON_ROLE_ALL_CALL) &&
+            (b->role != PANEL_BUTTON_ROLE_MESSAGES)) {
+            return PANEL_MAP_ERR_BAD_PERSON_CHANNEL;
+        }
         if ((b->role == PANEL_BUTTON_ROLE_PERSON) && (b->person_channel >= UHURA_PANEL_MAX_BUTTONS)) {
             return PANEL_MAP_ERR_BAD_PERSON_CHANNEL;
         }

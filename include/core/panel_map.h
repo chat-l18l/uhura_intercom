@@ -38,7 +38,8 @@ typedef struct { uint16_t bits;  } PanelButtonMask;  /* Bit n = logical button n
 
 typedef enum {
     PANEL_BUTTON_ROLE_PERSON   = 0, /* Hold = talk only to the person on this channel */
-    PANEL_BUTTON_ROLE_ALL_CALL = 1  /* Hold = talk to everyone */
+    PANEL_BUTTON_ROLE_ALL_CALL = 1, /* Hold = talk to everyone */
+    PANEL_BUTTON_ROLE_MESSAGES = 2  /* Short = play next message, 2 s = "alles gezien" */
 } PanelButtonRole;
 
 typedef struct {

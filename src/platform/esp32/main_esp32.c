@@ -56,6 +56,7 @@ static EspSramAudioArena_Owned            s_sram_audio;
 static EspInternalRuntime_Owned           s_internal_rt;
 EXT_RAM_BSS_ATTR static EspPsramAppArena_Owned s_psram_app;
 EXT_RAM_BSS_ATTR static EspPsramCaptureArena_Owned s_psram_capture; /* Step B3 */
+EXT_RAM_BSS_ATTR static EspPsramMessagesArena_Owned s_psram_messages; /* Messages phase 1 (~1.2 MB) */
 
 static BringupTaskContext_Owned s_task_ctx;
 
@@ -440,6 +441,7 @@ void app_main(void) {
         .rt         = &s_internal_rt,
         .psram_app  = &s_psram_app,
         .psram_capture = &s_psram_capture,
+        .psram_messages = &s_psram_messages,
         .board      = board
     };
 

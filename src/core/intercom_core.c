@@ -335,6 +335,7 @@ NODISCARD CoreError IntercomCore_init(
     }
 
     ctx->local_station        = params.local_station;
+    RxTalkTracker_init(&ctx->rx_talks);
     ctx->tx_session           = (TalkSessionId){ .id = 0U };
     ctx->tx_seq               = (SeqNum){ .num = 0U };
     ctx->care_listen_duration = (SlotCount){ .count = (uint16_t)UHURA_CARE_LISTEN_MAX_TICKS };
@@ -384,6 +385,7 @@ void IntercomCore_wipe(IntercomCore_Owned *ctx) {
     for (size_t i = 0U; i < (size_t)UHURA_MAX_PEERS; ++i) {
         SharedSessionKey_wipe(&ctx->peer_crypto[i].session);
     }
+    memset(&ctx->rx_talks, 0, sizeof(ctx->rx_talks)); /* Queued Opus copies are private */
     ctx->crypto_enabled = false;
     ctx->is_initialized = false;
 }
@@ -722,6 +724,7 @@ void IntercomCore_set_ptt_command(
         ctx->active_tx_call_kind = params.call_kind;
 
         if (params.call_kind == CALL_KIND_CARE_LISTEN) {
+            RxTalkTracker_on_local_care_call(&ctx->rx_talks, ctx->selected_targets);
             ctx->care_call_targets = ctx->selected_targets;
             ctx->care_call_session = ctx->tx_session;
             queue_control_packet_flagged(
@@ -982,6 +985,25 @@ static void process_verified_rx_packet(
     }
 
     const bool effective_care_call = has_care_flag && sender_authorized;
+
+    /* Messages phase 1: additive tap, the live path below is unchanged */
+    const RxTalkHeaderParams talk_hdr = {
+        .sender      = pkt.sender,
+        .sender_node = ctx->peers[sender_idx].node_id,
+        .session     = pkt.session,
+        .care_flag   = has_care_flag,
+        .all_call    = (pkt.flags.bits & (uint8_t)WIRE_FLAG_ALL_CALL) != 0U,
+        .now         = pkt.now
+    };
+    if ((pkt.kind == PACKET_KIND_TALK_START) || (pkt.kind == PACKET_KIND_CARE_CALL_START)) {
+        RxTalkTracker_on_talk_start(&ctx->rx_talks, talk_hdr);
+    } else if (pkt.kind == PACKET_KIND_TALK_END) {
+        RxTalkTracker_on_talk_end(&ctx->rx_talks, talk_hdr);
+    } else if (pkt.kind == PACKET_KIND_AUDIO) {
+        RxTalkTracker_on_audio(&ctx->rx_talks, (RxTalkAudioParams){
+            .header = talk_hdr, .seq = pkt.seq, .opus = pkt.payload });
+    }
+
     if (effective_care_call) {
         /* Emergency 100% Volume Override during authorized Care Call! */
         AudioDsp_set_playback_gain_mode(&ctx->audio_dsp, GAIN_MODE_EMERGENCY_FULL);
@@ -1169,6 +1191,8 @@ void IntercomCore_tick_frame(
     assert(out_speaker_pcm != NULL);
     assert(params.mic_pcm.samples != NULL);
     assert(params.mic_pcm.frames.count == (uint16_t)UHURA_SAMPLES_PER_FRAME);
+
+    RxTalkTracker_tick(&ctx->rx_talks, params.now);
 
     /* Expire stale unconfirmed challenge */
     if (ctx->pending_challenge.is_pending &&
@@ -1412,4 +1436,15 @@ NODISCARD TargetPeerMask IntercomCore_audible_talkers(const IntercomCore_Owned *
         }
     }
     return audible;
+}
+
+NODISCARD bool IntercomCore_pop_rx_event(IntercomCore_Owned *ctx, RxTalkEvent_Owned *out) {
+    assert(ctx != NULL);
+    assert(ctx->is_initialized);
+    return RxTalkTracker_pop(&ctx->rx_talks, out);
+}
+
+NODISCARD uint32_t IntercomCore_rx_events_dropped(const IntercomCore_Owned *ctx) {
+    assert(ctx != NULL);
+    return ctx->rx_talks.dropped_events;
 }

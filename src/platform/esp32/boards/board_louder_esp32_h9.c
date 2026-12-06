@@ -21,6 +21,7 @@
  * Step B5 bring-up panel (docs/DESIGN_ESP32_BRINGUP.md, "Stap B5"):
  *   MCP23017 @ 0x20 (A0..A2 = GND, RESET 10k to 3V3, 4.7k SDA/SCL pull-ups)
  *     GPA0..GPA4 = person buttons 1..5, GPA5 = "iedereen" (All-Call),
+ *     GPA6       = messages button (short = play, 2 s = "alles gezien"),
  *     GPA7       = red MIC-ON LED (anode 470R to 3V3, active LOW; GPA7 is
  *                  output only per DS20001952D). Spare pins: pulled-up inputs.
  *   WS2812B chain on GPIO12 (header H2) via 74AHCT1G125, 5 V from USB:
@@ -34,8 +35,9 @@ static const PanelPinMap k_louder_panel_map = {
         { .pin = { .index = 3U }, .role = PANEL_BUTTON_ROLE_PERSON,   .person_channel = 3U },
         { .pin = { .index = 4U }, .role = PANEL_BUTTON_ROLE_PERSON,   .person_channel = 4U },
         { .pin = { .index = 5U }, .role = PANEL_BUTTON_ROLE_ALL_CALL, .person_channel = 0U },
+        { .pin = { .index = 6U }, .role = PANEL_BUTTON_ROLE_MESSAGES, .person_channel = 0U },
     },
-    .button_count = 6U,
+    .button_count = 7U,
     .mic_led_pin  = { .index = UHURA_EXPANDER_GPA7 }
 };
 

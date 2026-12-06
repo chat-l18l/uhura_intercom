@@ -1,6 +1,6 @@
 # Functie-ontwerp: gemiste oproepen, terugluisteren en spraakberichten
 
-**Status:** ontwerp en roadmap (2026-12-06). Nog niets gebouwd. De nummers van pakketsoorten en de vlagbits van het baken zijn **gereserveerd** (§6).
+**Status:** **fase 1 gebouwd** (2026-12-06, host-getest Linux/Windows, ESP32-firmware bouwt; hardwaretest volgt). Fases 2–4 zijn ontwerp. De nummers van pakketsoorten en de vlagbits van het baken zijn **gereserveerd** (§6).
 **Aanleiding:** je loopt even de kamer uit en precies dan praat zus via het kastje. Dat bericht mis je helemaal, en je ziet ook niet dát iemand je zocht. In de Windows 11- en Android-app speelt hetzelfde: het geluid staat niet altijd aan, en de telefoon zit in je broekzak.
 
 ---
@@ -31,10 +31,13 @@
 - Het kastje heeft de spreekbeurt **ontvangen en afgespeeld**, maar niemand hoorde het.
 - Dit is een zaak van de ontvanger alleen: **geen protocolwijziging** (fase 1).
 - **Bewaren:** de laatste binnenkomende spreekbeurten worden als **Opus-frames** bewaard, niet als PCM. Dat is ongeveer 4,25 KB/s, dus 5 minuten ≈ 1,3 MB in PSRAM.
-- **"Niet beantwoord":** geen antwoord en geen knopdruk van ma binnen *T*<sub>gemist</sub> (voorstel 60 s) na `TALK_END`.
-- **Lampje:** de persoon-LED van zus krijgt een **eigen vaste kleur** (voorstel: paars = "wilde je spreken").
-  - Voorrang: **geel (praat nu) > paars (gemist) > groen (online) > uit**.
-  - Geen knipperen, conform REQUIREMENTS §1.3 ("geen knippercodes"). Het palet is instelbaar, voor kleurenblinden.
+- **"Onbeantwoord"** (niet "gemist": ook als ma het live hoorde maar niet reageerde, wacht zus misschien nog), met de **gespreksregel**:
+  - Een bericht van X **opent een gesprek** als ik in de 2 minuten daarvoor niet tegen X heb gesproken. Anders is het een **antwoord** in een lopend gesprek: bewaard, maar nooit een melding. Zo laat de laatste spreker van een normaal gesprek bij de ander nooit een melding achter.
+  - Een opener zonder antwoord van mij binnen 60 s wordt **onbeantwoord**.
+  - Beide tijden zijn **lokale instellingen** van de ontvanger (`MessageInboxConfigParams`), niet het protocol.
+- **Lampje:** de persoon-LED van zus **pulseert langzaam paars** (1 s per "ademhaling", tussen 15 % en 100 %).
+  - Voorrang: **geel (praat nu) > paars pulserend (onbeantwoord) > groen (online) > uit**.
+  - Pulseren is de **ene** knipperbetekenis uit REQUIREMENTS §1.3: "iemand zocht contact en wacht op antwoord". Het palet is instelbaar, voor kleurenblinden.
 - **Terugluisteren:** een eigen **berichtenknop** (`PANEL_BUTTON_ROLE_MESSAGES`; het paneel heeft nog vrije ingangen).
   - Elke druk speelt het volgende niet-beluisterde bericht, het oudste eerst, met een korte aankondigingstoon.
   - **Niet** "kort tikken op de persoonknop": voor ouderen te makkelijk te verwarren met ingedrukt houden om te spreken.
@@ -67,7 +70,7 @@
    - Na een herstart is de leeftijd onbekend; dat wordt getoond als "voor de herstart".
    - Apps mogen de systeemtijd van het apparaat **alleen in hun weergave** gebruiken.
 5. **Vooruit-compatibel.** Onbekende pakketsoorten worden stil gedropt (dat gebeurt al), en wat een post kan, kondigt hij aan via de vlagbits van het baken. Een afzender gebruikt een nieuwe dienst alleen bij een post die hem aankondigt. Oude en nieuwe kastjes werken zo naast elkaar in één kring.
-6. **Begrensd** (AGENTS.md regel 1): vaste ringen en geen malloc. Bij een volle ring wordt het oudste **beluisterde** bericht als eerste weggegooid; niet-beluisterde berichten pas als laatste.
+6. **Begrensd** (AGENTS.md regel 1): vaste ringen en geen malloc. De audio staat in één doorlopende ring en wordt FIFO overschreven (uit het midden weggooien kan niet). De status "onbeantwoord" staat **per persoon apart** van de audio, dus het lampje blijft kloppen ook als de audio al is overschreven.
 
 ## 5. Fasering
 
@@ -80,20 +83,43 @@
 
 **Fase 1 lost het dagelijkse scenario (S1/S2) op zonder protocolwijziging en komt daarom eerst.**
 
-### 5.1 Fase 1 in core (schets, ter goedkeuring bij de bouw)
-- **`IntercomCore`**: een begrensde **rij met ontvangstgebeurtenissen**, uitgelezen door de platformlaag.
-  - Gebeurtenissen: `RX_TALK_STARTED {sender, session, flags}`, `RX_TALK_FRAME {sender, session, seq, opus}`, `RX_TALK_ENDED {sender, session}`.
-  - Gevuld **na** ontsleutelen, maar **vóór** de jitterbuffer, uit de pakketten die al ontsleuteld zijn. Het live pad verandert niet.
-  - Stromen met `CARE_CALL` leveren **geen** frame-gebeurtenissen (regel 1).
-- **`MessageInbox_Owned`** (puur, zonder malloc, in PSRAM op het kastje): ring van max. *N* berichten × max. *L* seconden Opus.
-  - Per bericht: afzender-`NodeId`, sessie, ontvangsttijd (monotone klok), duur, en de status `nieuw` / `gemist` / `beluisterd`.
-  - Gedrag:
-    - `on_local_activity()` (eigen spreekbeurt of knopdruk) markeert recente berichten als beantwoord;
-    - `tick(now)` zet `nieuw` op `gemist` na *T*<sub>gemist</sub>;
-    - `next_unheard()` geeft het volgende bericht om af te spelen;
-    - `missed_by_node()` voedt het lampje.
-- **Afspelen**: met een **eigen** Opus-decoder op de luidspreker, net als de loopback van B3. Alleen als het kastje in de stand LISTENING staat; een binnenkomende live spreekbeurt breekt het afspelen af (live gaat altijd voor).
-- **Paneel**: `PanelLedStatus.missed` (`PanelChannelMask`) + `PanelPalette.person_missed`; `PANEL_BUTTON_ROLE_MESSAGES` in de knopbeslisser.
+### 5.1 Fase 1: gebouwd (2026-12-06)
+
+**Vondst bij de bouw (privacy):** de audio uit een welzijnsvenster (`AUTO_REPLY_TX`) gaat de lucht in **zonder `TALK_START` en zonder `CARE_CALL`-vlag**, met de sessie-id van de vorige gewone spreekbeurt. Zonder maatregel zou de beller het kloppen in ma's kamer als bericht kunnen bewaren. Opgelost **in core, zonder protocolwijziging** (`rx_talk_tracker`):
+- Alleen een spreekbeurt die met een gewone `TALK_START` begint, opent. Audio telt alleen voor die open (afzender, sessie), en een gesloten sessie gaat nooit opnieuw open.
+- Alles met de `CARE`-vlag levert geen enkele gebeurtenis op.
+- Start ik zelf een welzijnsoproep naar X, dan sluit eerst een eventueel nog open spreekbeurt van X (bijvoorbeeld als de `TALK_END` verloren ging).
+- Een spreekbeurt zonder frames gedurende 2 s sluit vanzelf.
+- `test_care_listen` bewijst: na een volledig welzijnsvenster heeft **geen enkel** kastje een berichtgebeurtenis.
+
+**Core** (puur, zonder malloc, host-getest):
+| Module | Rol |
+|---|---|
+| `rx_talk_tracker` | in `IntercomCore`: begrensde rij van 32 gebeurtenissen (`STARTED` / `FRAME` met een kopie van het Opus-frame / `ENDED`), uit te lezen met `IntercomCore_pop_rx_event()`. Het live pad blijft gelijk. |
+| `message_inbox` | status per persoon (gespreksregel, 60 s / 120 s instelbaar, "alles gezien") + 10 berichten van max. 60 s in een Opus-ring van 1 MB, frames geïndexeerd op `seq` (volgorde, duplicaten en gaten goed), kortere spreekbeurten dan 0,4 s worden niet bewaard |
+| `message_player` | eigen Opus-decoder, PLC voor gaten, 5 ms fade-in/fade-out, gebruikersvolume, `stop()` voor live audio |
+| `panel_gesture` | berichtenknop: kort = afspelen, 2 s ingedrukt = "alles gezien" (gaat af tijdens het vasthouden) |
+| `panel_leds` | `unanswered`-masker, paars in het palet, `PanelLeds_pulse_level()` (1 s, 10 stappen per seconde) |
+
+**ESP32 (Louder):**
+- `EspPsramMessagesArena_Owned` (~1,2 MB PSRAM, alleen in RAM). De inbox blijft bewaard over `[t]`/`[T]` heen, en is weg na een stroomonderbreking.
+- Na elke tick: de rij gaat naar de inbox, de deadlines worden bijgewerkt, en de speler wordt in de speakerframe gemengd. **Live gaat altijd voor:** zodra er een live spreker is of het kastje niet in LISTENING staat, stopt het afspelen met een fade.
+- De knopbeslisser meldt START en STOP als "lokaal gesprek", met de `NodeId`'s van de werkelijke doelen.
+- **Paneel:** GPA6 = berichtenknop. De LED van de afzender brandt geel zolang zijn bericht speelt. Paars werkt op `NodeId` via de knopkoppeling, dus ook als die persoon offline is.
+- **Serieel:** `[m]` volgende afspelen, `[M]` alles gezien, `[l]` lijst. De statusregel toont aantallen, de buffer, overschreven/te kort, en rij vol.
+
+**Tests:**
+- `test_rx_talk_tracker`, `test_message_inbox` (13 scenario's, waaronder "de laatste spreker geeft geen melding", "laat antwoord", "twee openers", All-Call, ring-overschrijving en instelbare tijden), `test_message_player`, `test_panel_gesture`, pulsen in `test_panel_leds`, en de privacycontrole in `test_care_listen`.
+- Resultaat: Linux **27/27** (Debug met asserts en Release) en Windows **27/27**. De ESP32-build is schoon.
+
+**Nog te doen op hardware:**
+- **A6.1:** zus praat via `uhura.exe` en niemand antwoordt → na 60 s pulseert haar LED (zonder paneel: de melding plus `[l]`).
+- **A6.2:** `[m]` of de berichtenknop speelt het bericht; een live gesprek breekt af.
+- **A6.3:** terugpraten → het pulseren stopt.
+- **A6.4:** na een welzijnsoproep is er geen bericht bijgekomen.
+- **A6.5:** 2 s ingedrukt → alles uit.
+- **A6.6:** de 11e opname duwt de oudste eruit; het lampje blijft.
+- **A6.7:** het normale gespreksscenario geeft aan geen van beide kanten een melding.
 
 ### 5.2 Fase 3: betrouwbare overdracht (schets)
 - Overdracht in de bestaande v2-AEAD. **De crypto verandert niet**: elke (her)verzending krijgt een nieuwe `PacketCounter`, dus het anti-replayvenster blijft gewoon werken.
@@ -126,9 +152,10 @@
 
 De gereserveerde nummers staan ook als commentaar in `include/core/wire_proto.h` en `include/core/lan_beacon.h`, zodat niemand ze intussen voor iets anders gebruikt. Pas bij het bouwen worden het echte enum-waarden, met tests.
 
-## 7. Open vragen
-1. **Meerdere kastjes bij ma:** moet "paars" overal uitgaan als ze het bericht in de keuken heeft gehoord? Dan delen haar kastjes de status `TALK_HEARD` onderling (fase 2).
-2. ***T*<sub>gemist</sub>:** 60 s na `TALK_END`, of direct "gemist" als er niemand antwoordt?
-3. **Hoe lang bewaren** op het kastje: bijvoorbeeld de laatste 10 berichten, max. 60 s per bericht, max. 24 uur volgens de monotone klok?
-4. **Privacy van "beluisterd"** (fase 2): mag de afzender zien dat ma het nog niet beluisterd heeft? Lokaal instelbaar per kastje, in de lijn van invariant #5?
-5. **All-Call-berichten:** bewaren als "gemist van zus aan iedereen", of alleen persoonlijke spreekbeurten?
+## 7. Besluiten (2026-12-06)
+1. **Meerdere kastjes bij ma:** in fase 1 werkt elk kastje voor zich. Delen via `TALK_HEARD` volgt in fase 2.
+2. **Onbeantwoord:** een opener zonder antwoord binnen **60 s**. Het gesprek blijft **120 s** open na mijn laatste beurt. Beide zijn lokaal instelbaar en komen niet in het protocol.
+3. **Bewaren:** 10 berichten, max. 60 s per bericht, 1 MB, alleen in RAM. Het lampje vervalt **niet** vanzelf: alleen door antwoorden, "alles gezien" of stroomuitval.
+4. **Zichtbaarheid voor de afzender:** fase 2.
+5. **All-Call:** wordt bewaard en telt als onbeantwoord; een antwoord via "iedereen" telt ook als antwoord.
+6. **Knipperen:** ja, langzaam pulseren, met één vaste betekenis (REQUIREMENTS §1.3 aangepast).

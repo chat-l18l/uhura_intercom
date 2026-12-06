@@ -123,6 +123,34 @@ int main(void) {
         .data = buf, .len = 0U, .capacity = 5U });
     TEST_CHECK(none.len == 0U);
 
+    /* 7b. Messages phase 1: unanswered pulses purple; talking > unanswered > online */
+    p.budget     = (CurrentUa){ .ua = 1000000U };
+    p.brightness = (LedBrightness){ .level = 255U };
+    p.status = (PanelLedStatus){
+        .online = { .bits = 0x1FU }, .talking = { .bits = 0x01U }, .unanswered = { .bits = 0x03U },
+        .pulse_level = { .level = 255U }
+    };
+    PanelLeds_render(&f, p);
+    TEST_CHECK(rgb_eq(f.px[1], palette.person_talking));     /* ch0: talking wins */
+    TEST_CHECK(rgb_eq(f.px[2], palette.person_unanswered));  /* ch1: unanswered over online */
+    TEST_CHECK(rgb_eq(f.px[3], palette.person_online));      /* ch2: online */
+    p.status.pulse_level = (LedBrightness){ .level = 128U };
+    PanelLeds_render(&f, p);
+    TEST_CHECK(f.px[2].b == (uint8_t)((255U * 128U) / 255U) && f.px[2].g == 0U);
+
+    /* Pulse: 1 s period, never dark, 10 steps per second, symmetric */
+    uint8_t lo = 255U, hi = 0U;
+    for (uint64_t t_ms = 0U; t_ms < 3000U; t_ms += 10U) {
+        const uint8_t lv = PanelLeds_pulse_level((MonotonicTimeUs){ .us = t_ms * 1000U }).level;
+        lo = (lv < lo) ? lv : lo;
+        hi = (lv > hi) ? lv : hi;
+        TEST_CHECK(lv == PanelLeds_pulse_level((MonotonicTimeUs){ .us = (t_ms + 1000U) * 1000U }).level);
+        TEST_CHECK(lv == PanelLeds_pulse_level((MonotonicTimeUs){ .us = ((t_ms / 100U) * 100U) * 1000U }).level);
+    }
+    TEST_CHECK(lo == (uint8_t)UHURA_PULSE_MIN_LEVEL && hi == 255U);
+    TEST_CHECK(PanelLeds_pulse_level((MonotonicTimeUs){ .us = 200000U }).level ==
+               PanelLeds_pulse_level((MonotonicTimeUs){ .us = 800000U }).level);
+
     /* 8. Layout validation */
     PanelLedLayout bad = layout;
     bad.leds[2].person_channel = UHURA_PANEL_MAX_CHANNELS;

@@ -8,6 +8,7 @@ static_assert(UHURA_PANEL_MAX_LEDS <= 255U, "LED count must fit uint8_t");
 static const RgbColor k_black = { .r = 0U, .g = 0U, .b = 0U };
 
 NODISCARD static uint32_t channel_sum(const LedFrame_Owned *frame);
+NODISCARD static RgbColor scale_rgb(RgbColor c, uint32_t num, uint32_t den);
 
 NODISCARD bool PanelLedLayout_is_valid(const PanelLedLayout *layout) {
     assert(layout != NULL);
@@ -31,6 +32,7 @@ NODISCARD PanelPalette PanelPalette_default(void) {
     return (PanelPalette){
         .person_online  = { .r = 0U,   .g = 255U, .b = 0U   },
         .person_talking = { .r = 255U, .g = 170U, .b = 0U   },
+        .person_unanswered = { .r = 170U, .g = 0U, .b = 255U },
         .network_up     = { .r = 0U,   .g = 0U,   .b = 255U },
         .lamp_test      = { .r = 255U, .g = 255U, .b = 255U }
     };
@@ -48,7 +50,10 @@ NODISCARD static RgbColor led_colour(const PanelLedDef *d, const PanelLedRenderP
     switch (d->role) {
         case PANEL_LED_ROLE_PERSON:
             if (channel_set(p->status.talking, d->person_channel)) {
-                return p->palette->person_talking; /* Talking wins over online */
+                return p->palette->person_talking; /* Talking wins over everything */
+            }
+            if (channel_set(p->status.unanswered, d->person_channel)) {
+                return scale_rgb(p->palette->person_unanswered, p->status.pulse_level.level, 255U);
             }
             if (channel_set(p->status.online, d->person_channel)) {
                 return p->palette->person_online;
@@ -155,4 +160,16 @@ NODISCARD ByteSlice_Loaned LedFrame_encode_grb(const LedFrame_Owned *frame, Byte
         out.data[o + 2U] = frame->px[i].b;
     }
     return (ByteSlice_Loaned){ .data = out.data, .len = need };
+}
+
+NODISCARD LedBrightness PanelLeds_pulse_level(MonotonicTimeUs now) {
+    const uint64_t step_ms  = 1000U / (uint64_t)UHURA_PULSE_STEPS_PER_S;        /* 100 ms */
+    const uint64_t t_ms     = ((now.us / 1000U) / step_ms) * step_ms;             /* quantised */
+    const uint64_t phase    = t_ms % (uint64_t)UHURA_PULSE_PERIOD_MS;             /* 0..999 */
+    const uint64_t half     = (uint64_t)UHURA_PULSE_PERIOD_MS / 2U;
+    const uint64_t tri      = (phase < half) ? phase : ((uint64_t)UHURA_PULSE_PERIOD_MS - phase); /* 0..500 */
+    const uint64_t span     = 255U - (uint64_t)UHURA_PULSE_MIN_LEVEL;
+    const uint64_t level    = (uint64_t)UHURA_PULSE_MIN_LEVEL + ((tri * span) / half);
+    assert(level <= 255U);
+    return (LedBrightness){ .level = (uint8_t)level };
 }

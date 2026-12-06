@@ -6,6 +6,7 @@
 #include "core/duplex_gate.h"
 #include "core/jitter_buffer.h"
 #include "core/opus_codec.h"
+#include "core/rx_talk_tracker.h"
 #include "core/types.h"
 #include "core/wire_crypto.h"
 #include "core/wire_proto.h"
@@ -181,6 +182,7 @@ typedef struct {
     OpusEncoder_Owned      encoder;
     RxStreamSlot_Owned     rx_streams[UHURA_MAX_RX_STREAMS];
     TxOutbox_Owned         tx_outbox;
+    RxTalkTracker_Owned    rx_talks;            /* Messages phase 1: received talks (no Care audio) */
     StationId              last_rx_verified_sender;
     uint32_t               rx_dropped_packets;
     uint32_t               unauthorized_listen_attempts;
@@ -285,6 +287,12 @@ NODISCARD CoreError IntercomCore_pop_tx_move(
     IntercomCore_Owned * restrict ctx,
     TxEnvelope_Owned * restrict out_tx
 );
+
+/* Messages phase 1 (docs/DESIGN_MESSAGES.md): received normal talks as events
+ * (STARTED / FRAME with an Opus copy / ENDED). Care audio never appears here.
+ * Drain every frame; a full queue only marks the message incomplete. */
+NODISCARD bool IntercomCore_pop_rx_event(IntercomCore_Owned *ctx, RxTalkEvent_Owned *out);
+NODISCARD uint32_t IntercomCore_rx_events_dropped(const IntercomCore_Owned *ctx);
 
 NODISCARD bool IntercomCore_is_peer_online(
     const IntercomCore_Owned *ctx,

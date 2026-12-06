@@ -85,8 +85,9 @@ static void print_pin_map(const PanelPinMap *map) {
             printf("  knop %u: GP%c%u -> persoon %u\n", (unsigned)(i + 1U), (pin < 8U) ? 'A' : 'B',
                    (unsigned)(pin % 8U), (unsigned)(b->person_channel + 1U));
         } else {
-            printf("  knop %u: GP%c%u -> iedereen (All-Call)\n", (unsigned)(i + 1U), (pin < 8U) ? 'A' : 'B',
-                   (unsigned)(pin % 8U));
+            printf("  knop %u: GP%c%u -> %s\n", (unsigned)(i + 1U), (pin < 8U) ? 'A' : 'B', (unsigned)(pin % 8U),
+                   (b->role == PANEL_BUTTON_ROLE_MESSAGES) ? "berichten (kort = afspelen, 2 s = alles gezien)"
+                                                           : "iedereen (All-Call)");
         }
     }
     const uint8_t led = map->mic_led_pin.index;
@@ -194,7 +195,8 @@ static void print_events(BringupTaskContext_Owned *ctx, PanelButtonEvents ev) {
         if (b->role == PANEL_BUTTON_ROLE_PERSON) {
             (void)snprintf(what, sizeof(what), "persoon %u", (unsigned)(b->person_channel + 1U));
         } else {
-            (void)snprintf(what, sizeof(what), "iedereen");
+            (void)snprintf(what, sizeof(what), "%s",
+                           (b->role == PANEL_BUTTON_ROLE_MESSAGES) ? "berichten" : "iedereen");
         }
         printf("[%" PRId64 " ms] KNOP %u (%s): %s\n", ms, (unsigned)(i + 1U), what,
                pressed ? ">>> INGEDRUKT <<<" : "LOS");

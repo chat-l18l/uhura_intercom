@@ -57,6 +57,7 @@ add_library(uhura_proto_core STATIC
     src/core/panel_input.c
     src/core/panel_leds.c
     src/core/talk_arbiter.c
+    src/core/panel_gesture.c
 )
 target_include_directories(uhura_proto_core
     PUBLIC
@@ -103,6 +104,9 @@ if(UHURA_BUILD_APP OR UHURA_BUILD_TESTS)
         src/core/loopback_recorder.c
         src/core/discovery_engine.c
         src/core/intercom_core.c
+        src/core/rx_talk_tracker.c
+        src/core/message_inbox.c
+        src/core/message_player.c
         src/core/switchboard_client.c
     )
 
@@ -273,4 +277,8 @@ if(UHURA_BUILD_TESTS)
     uhura_add_test(test_panel_input       tests/test_panel_input.c)
     uhura_add_test(test_panel_leds        tests/test_panel_leds.c)
     uhura_add_test(test_talk_arbiter      tests/test_talk_arbiter.c)
+    uhura_add_test(test_rx_talk_tracker   tests/test_rx_talk_tracker.c)
+    uhura_add_test(test_message_inbox     tests/test_message_inbox.c)
+    uhura_add_test(test_message_player    tests/test_message_player.c)
+    uhura_add_test(test_panel_gesture     tests/test_panel_gesture.c)
 endif()

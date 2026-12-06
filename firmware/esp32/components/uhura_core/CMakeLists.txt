@@ -26,6 +26,13 @@ idf_component_register(
         "${UHURA_ROOT}/src/core/loopback_recorder.c"
         "${UHURA_ROOT}/src/core/discovery_engine.c"
         "${UHURA_ROOT}/src/core/intercom_core.c"
+        "${UHURA_ROOT}/src/core/rx_talk_tracker.c"
+    "${UHURA_ROOT}/src/core/message_inbox.c"
+    "${UHURA_ROOT}/src/core/message_player.c"
+    "${UHURA_ROOT}/src/core/panel_gesture.c"
+        "${UHURA_ROOT}/src/core/message_inbox.c"
+        "${UHURA_ROOT}/src/core/message_player.c"
+        "${UHURA_ROOT}/src/core/panel_gesture.c"
     INCLUDE_DIRS
         "${UHURA_ROOT}/include"
     PRIV_INCLUDE_DIRS
@@ -51,6 +58,7 @@ set(UHURA_OWN_CORE_SRCS
     "${UHURA_ROOT}/src/core/duplex_gate.c"
     "${UHURA_ROOT}/src/core/tone_synth.c"
     "${UHURA_ROOT}/src/core/intercom_core.c"
+    "${UHURA_ROOT}/src/core/rx_talk_tracker.c"
     "${UHURA_ROOT}/src/core/panel_map.c"
     "${UHURA_ROOT}/src/core/panel_input.c"
     "${UHURA_ROOT}/src/core/panel_leds.c"

@@ -12,7 +12,10 @@
  *
  * "One lamp = one meaning" (REQUIREMENTS 1.3):
  *   - person LED: off = not reachable, ONLINE colour = reachable,
- *     TALKING colour = this person is talking to you now (wins over online).
+ *     TALKING colour = this person is talking to you now,
+ *     UNANSWERED colour, PULSING = this person sought contact and waits for an
+ *     answer (messages phase 1). Priority: talking > unanswered > online.
+ *     Pulsing is the ONE blinking meaning ("someone waits for you"), not a code.
  *   - network LED: NETWORK colour when Wi-Fi + discovery are up, else off.
  *   - The red MIC-ON lamp is NOT here: it is a plain LED (see panel_map.h).
  *
@@ -27,7 +30,10 @@ enum {
     UHURA_WS2812_BITS_PER_LED  = 24U,  /* the whole frame fits in RMT RAM, so a */
     UHURA_ESP32_RMT_SYMBOLS    = 512U, /* flash write can never stall a refill */
     UHURA_WS2812_BYTES_PER_LED = 3U,
-    UHURA_PANEL_MAX_CHANNELS   = 14U   /* Person channels (one per possible button) */
+    UHURA_PANEL_MAX_CHANNELS   = 14U,  /* Person channels (one per possible button) */
+    UHURA_PULSE_PERIOD_MS      = 1000U,/* One slow "breath" per second */
+    UHURA_PULSE_STEPS_PER_S    = 10U,  /* Quantised: at most 10 LED frames per second */
+    UHURA_PULSE_MIN_LEVEL      = 38U   /* ~15 % of full: never fully dark while pulsing */
 };
 
 static_assert(UHURA_PANEL_MAX_LEDS * UHURA_WS2812_BITS_PER_LED <= UHURA_ESP32_RMT_SYMBOLS,
@@ -57,6 +63,7 @@ typedef struct {
 typedef struct {
     RgbColor person_online;
     RgbColor person_talking;
+    RgbColor person_unanswered;
     RgbColor network_up;
     RgbColor lamp_test;
 } PanelPalette;
@@ -69,6 +76,8 @@ typedef struct {
 typedef struct {
     PanelChannelMask online;
     PanelChannelMask talking;
+    PanelChannelMask unanswered; /* Messages phase 1: pulses with pulse_level */
+    LedBrightness    pulse_level;/* From PanelLeds_pulse_level(now) */
     bool             network_up;
     bool             lamp_test;  /* Boot lamp test: every LED lamp_test colour */
 } PanelLedStatus;
@@ -89,11 +98,16 @@ typedef struct {
 
 NODISCARD bool PanelLedLayout_is_valid(const PanelLedLayout *layout);
 
-/* Default palette: online green, talking yellow, network blue, lamp test white */
+/* Default palette: online green, talking yellow, unanswered purple,
+ * network blue, lamp test white */
 NODISCARD PanelPalette PanelPalette_default(void);
 
 /* State -> colours -> brightness -> current cap. Post: estimate <= budget. */
 void PanelLeds_render(LedFrame_Owned *out, PanelLedRenderParams params);
+
+/* Triangle "breath" 1 s period between UHURA_PULSE_MIN_LEVEL and 255,
+ * quantised to 10 steps per second (pure function of monotonic time) */
+NODISCARD LedBrightness PanelLeds_pulse_level(MonotonicTimeUs now);
 
 NODISCARD CurrentUa LedFrame_estimate_current(const LedFrame_Owned *frame, const LedCurrentModel *model);
 
