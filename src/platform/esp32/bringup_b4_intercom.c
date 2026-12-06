@@ -599,7 +599,8 @@ NODISCARD bool BringupB4_intercom_start(BringupTaskContext_Owned *ctx) {
         /* Once per boot: messages survive [t]/[T]; RAM only, gone after power loss */
         ic->messages_ready = (MessageService_init(&ctx->psram_messages->service, (MessageInboxConfigParams){
             .unanswered_after    = { .ms = UHURA_INBOX_DEFAULT_UNANSWERED_MS },
-            .conversation_window = { .ms = UHURA_INBOX_DEFAULT_CONVERSATION_MS } }) == CODEC_OK);
+            .conversation_window = { .ms = UHURA_INBOX_DEFAULT_CONVERSATION_MS },
+            .heard_expiry        = { .ms = UHURA_INBOX_DEFAULT_HEARD_EXPIRY_MS } }) == CODEC_OK);
         if (!ic->messages_ready) {
             printf("  ! Berichtenspeler: Opus-decoder init mislukt, berichten uit\n");
         }

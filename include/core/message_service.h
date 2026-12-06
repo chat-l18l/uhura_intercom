@@ -80,6 +80,9 @@ NODISCARD MessagePlayResult MessageService_play(
 
 void MessageService_mark_all_seen(MessageService_Owned *ctx);
 
+/* [x] in a GUI: stops it if it is playing, removes it and wipes its audio */
+NODISCARD bool MessageService_delete(MessageService_Owned *ctx, MessageHandle handle);
+
 NODISCARD bool MessageService_is_playing(const MessageService_Owned *ctx);
 NODISCARD NodeId MessageService_playing_node(const MessageService_Owned *ctx);
 NODISCARD bool MessageService_is_unanswered(const MessageService_Owned *ctx, NodeId node);

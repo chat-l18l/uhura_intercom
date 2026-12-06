@@ -141,6 +141,19 @@ void MessageService_mark_all_seen(MessageService_Owned *ctx) {
     }
 }
 
+NODISCARD bool MessageService_delete(MessageService_Owned *ctx, MessageHandle handle) {
+    assert(ctx != NULL);
+    if (!ctx->is_initialized) {
+        return false;
+    }
+    const MessageHandle playing = MessagePlayer_handle(&ctx->player);
+    if (MessagePlayer_is_active(&ctx->player) && (playing.index == handle.index) &&
+        (playing.generation == handle.generation)) {
+        MessagePlayer_stop(&ctx->player); /* Next frame fades out (message is gone) */
+    }
+    return MessageInbox_delete(&ctx->inbox, handle);
+}
+
 NODISCARD bool MessageService_is_playing(const MessageService_Owned *ctx) {
     assert(ctx != NULL);
     return ctx->is_initialized && MessagePlayer_is_active(&ctx->player);

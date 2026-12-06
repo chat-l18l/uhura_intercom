@@ -134,6 +134,41 @@
 - **A6.6:** de 11e opname duwt de oudste eruit; het lampje blijft.
 
 
+### 5.1b Fase 1b: uhura.exe (2026-12-06)
+**Core `message_service`** (nieuw): de platformvrije lijm tussen `IntercomCore` en de berichtenmodules.
+- Wat erin zit:
+  - gebeurtenissen naar de inbox;
+  - deadlines;
+  - afspelen gemengd in de speaker, met live voorrang;
+  - eigen gesprekken voor de gespreksregel;
+  - `play` / `play_next` / `delete` / `mark_all_seen`.
+- Het kastje en uhura.exe gebruiken hem allebei, dus de regels staan op één plek.
+- `test_message_service` draait het volledige scenario met twee echte versleutelde cores.
+
+**uhura.exe:**
+- **Geheugen:** één `VirtualAlloc` bij het opstarten (±1,25 MB, nooit op de stack). Bij afsluiten `SecureZeroMemory` en vrijgeven. Mislukt het, dan werkt de intercom zonder berichten.
+- **Elk spreekpad** (Spreken, Welzijn, spatie, "Houd: terug") gaat via `win_set_ptt()`, dus elk antwoord telt.
+- **Postenlijst:** paars pulserende LED en de tekst "wacht op antwoord"; geel zolang het bericht van die persoon speelt.
+- **Berichtenblok** (4 nieuwste): ▶ = afspelen, **"Houd: terug"** (ingedrukt houden = alleen tegen die persoon praten), **[×]** (wissen) en **"Alles gezien"**. Toetsen: `M` = afspelen, `Shift+M` = alles gezien.
+- **Meldingen:**
+  - **Eigen meldingsvenster** rechtsonder: altijd bovenop, neemt geen focus (`WS_EX_NOACTIVATE`), paarse pulserende rand. Het blijft tot er geantwoord is, klikken opent UHURA.
+  - De taakbalk knippert (`FlashWindowEx`).
+  - Daarnaast een systeemvakballon (`Shell_NotifyIconW`, `NOTIFYICON_VERSION_4`).
+  - **Vondst:** op de testpc nam Windows de ballon aan (`ok 1/1`), maar toonde hem niet, en het pictogram stond niet zichtbaar in het systeemvak. Daarom is het eigen venster de hoofdroute. `F9` geeft een testmelding, en de kop toont de diagnose (`melding ok n/m`).
+- **Unicode:** alle nieuwe tekst gaat via `MultiByteToWideChar(CP_UTF8)` naar `*W` (invariant #6). Alleen Windows-systeem-DLL's (`SHELL32` erbij).
+
+**Getest door de gebruiker (2026-12-06, Louder als "Ma"):**
+- de opname en het paarse pulseren werken;
+- het eigen meldingsvenster werkt.
+- Twee vondsten, opgelost:
+  - "Terugpraten" maakte de afzender alleen het doel; het is nu ingedrukt houden;
+  - de systeemvakballon werd niet getoond (zie hierboven).
+
+**Opruimen en [×]** (na de gebruikersvraag "hoe verdwijnen oude berichten?"):
+- `MessageInbox_delete()` en `heard_expiry` (standaard 24 h na ontvangst, alleen beluisterde berichten).
+- `wipe_frames()` maakt bij elke vorm van verdwijnen de Opus-bytes en lengtekoppen nul.
+- Tests: verwijderen (bytes nul, het lampje blijft), veroudering (beluisterd weg na 24 h, niet-beluisterd blijft), en verdringing (bytes nul). Linux en Windows **28/28**.
+
 ### 5.2 Fase 3: betrouwbare overdracht (schets)
 - Overdracht in de bestaande v2-AEAD. **De crypto verandert niet**: elke (her)verzending krijgt een nieuwe `PacketCounter`, dus het anti-replayvenster blijft gewoon werken.
 - `MSG_OFFER {msg_id, duur, frames, bytes}` → `MSG_CHUNK {msg_id, chunk_idx, 4 Opus-frames}` → `MSG_ACK {msg_id, bitmap van ontbrekende brokken}` → `MSG_DONE`.
@@ -168,7 +203,7 @@ De gereserveerde nummers staan ook als commentaar in `include/core/wire_proto.h`
 ## 7. Besluiten (2026-12-06)
 1. **Meerdere kastjes bij ma:** in fase 1 werkt elk kastje voor zich. Delen via `TALK_HEARD` volgt in fase 2.
 2. **Onbeantwoord:** een opener zonder antwoord binnen **60 s**. Het gesprek blijft **120 s** open na mijn laatste beurt. Beide zijn lokaal instelbaar en komen niet in het protocol.
-3. **Bewaren:** 10 berichten, max. 60 s per bericht, 1 MB, alleen in RAM. Het lampje vervalt **niet** vanzelf: alleen door antwoorden, "alles gezien" of stroomuitval.
+3. **Bewaren:** 10 berichten, max. 60 s per bericht, 1 MB, alleen in RAM. **Beluisterde** berichten verdwijnen 24 uur na ontvangst (`heard_expiry`, lokaal instelbaar); niet-beluisterde blijven tot ze beluisterd zijn of verdrongen worden. In de GUI kan een bericht met **[×]** direct weg. **Elke manier van verdwijnen overschrijft eerst de audiobytes met nullen**: [×], veroudering, verdringing door het 11e bericht, en overschrijving in de ring. Het lampje vervalt **niet** vanzelf: alleen door antwoorden, "alles gezien" of stroomuitval. Wissen telt niet als antwoord.
 4. **Zichtbaarheid voor de afzender:** fase 2.
 5. **All-Call:** wordt bewaard en telt als onbeantwoord; een antwoord via "iedereen" telt ook als antwoord.
 6. **Knipperen:** ja, langzaam pulseren, met één vaste betekenis (REQUIREMENTS §1.3 aangepast).

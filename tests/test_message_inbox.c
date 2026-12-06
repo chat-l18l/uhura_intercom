@@ -219,6 +219,64 @@ int main(void) {
     wait_s(11U);
     TEST_CHECK(MessageInbox_is_unanswered(&g_in, k_ma));
 
+    /* 14. Delete: removed at once, audio bytes ZERO, "unanswered" stays (not an answer) */
+    MessageInbox_init(&g_in, (MessageInboxConfigParams){
+        .unanswered_after = { .ms = 60000U }, .conversation_window = { .ms = 120000U },
+        .heard_expiry = { .ms = UHURA_INBOX_DEFAULT_HEARD_EXPIRY_MS } });
+    receive_talk(k_zus, 70U, 40U);
+    wait_s(61U);
+    TEST_CHECK(MessageInbox_is_unanswered(&g_in, k_zus));
+    TEST_CHECK(MessageInbox_handle_at(&g_in, 0U, &h));
+    TEST_CHECK(MessageInbox_frame(&g_in, h, (FrameCount){ .count = 7U }, &f) == MSG_FRAME_OK);
+    const uint8_t *bytes = f.data;          /* points into the pool */
+    const size_t   blen  = f.len;
+    TEST_CHECK(bytes[0] == 7U);             /* frame content (memset to seq) */
+    TEST_CHECK(MessageInbox_delete(&g_in, h));
+    TEST_CHECK(!MessageInbox_delete(&g_in, h)); /* already gone */
+    for (size_t i = 0U; i < blen; ++i) {
+        TEST_CHECK(bytes[i] == 0U);         /* privacy: speech overwritten */
+    }
+    TEST_CHECK(bytes[-1] == 0U && bytes[-2] == 0U); /* length header too */
+    TEST_CHECK(MessageInbox_frame(&g_in, h, (FrameCount){ .count = 7U }, &f) == MSG_FRAME_GONE);
+    TEST_CHECK(!MessageInbox_info_at(&g_in, 0U, &info));
+    TEST_CHECK(MessageInbox_is_unanswered(&g_in, k_zus));
+    TEST_CHECK(g_in.deleted == 1U);
+
+    /* 15. Expiry: HEARD messages go after 24 h (since reception), unheard ones stay */
+    receive_talk(k_zus, 71U, 40U);              /* will be heard */
+    receive_talk(k_ma, 72U, 40U);               /* stays unheard */
+    TEST_CHECK(MessageInbox_handle_at(&g_in, 0U, &h));
+    MessageInbox_mark_heard(&g_in, h);
+    TEST_CHECK(MessageInbox_frame(&g_in, h, (FrameCount){ .count = 3U }, &f) == MSG_FRAME_OK);
+    bytes = f.data;
+    wait_s((86400U) - 10U);
+    TEST_CHECK(MessageInbox_info_at(&g_in, 1U, &info));  /* both still there */
+    wait_s(11U);
+    TEST_CHECK(MessageInbox_info_at(&g_in, 0U, &info) && info.sender.val == k_ma.val);
+    TEST_CHECK(!MessageInbox_info_at(&g_in, 1U, &info));
+    TEST_CHECK(bytes[0] == 0U && g_in.expired == 1U);
+    wait_s(86400U * 3U);
+    TEST_CHECK(MessageInbox_info_at(&g_in, 0U, &info) && !info.heard); /* unheard never expires */
+
+    /* 16. Pushed out by the 11th message: its bytes are wiped as well */
+    MessageInbox_init(&g_in, (MessageInboxConfigParams){
+        .unanswered_after = { .ms = 60000U }, .conversation_window = { .ms = 120000U } });
+    receive_talk(k_zus, 80U, 25U);
+    TEST_CHECK(MessageInbox_handle_at(&g_in, 0U, &h));
+    TEST_CHECK(MessageInbox_frame(&g_in, h, (FrameCount){ .count = 2U }, &f) == MSG_FRAME_OK);
+    bytes = f.data;
+    TEST_CHECK(bytes[0] == 2U);
+    for (uint32_t m = 0U; m < (uint32_t)UHURA_INBOX_MAX_MESSAGES; ++m) {
+        g_now += SEC;
+        receive_talk(k_ma, 90U + m, 25U);
+    }
+    TEST_CHECK(MessageInbox_frame(&g_in, h, (FrameCount){ .count = 2U }, &f) == MSG_FRAME_GONE);
+    /* 11 x 25 x 82 B = 22 KB of a 1 MB ring: that place was NOT reused, so zero */
+    TEST_CHECK(MessageInbox_pool_used_bytes(&g_in) < 64U * 1024U);
+    for (size_t i = 0U; i < 80U; ++i) {
+        TEST_CHECK(bytes[i] == 0U);
+    }
+
     (void)printf("test_message_inbox: all checks passed\n");
     return 0;
 }

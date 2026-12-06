@@ -25,26 +25,35 @@ NODISCARD static bool ring_overlap(uint32_t a, uint32_t la, uint32_t b, uint32_t
     return (b_in_a < la) || (a_in_b < lb);
 }
 
+/* Zeroes every stored frame (length header + Opus bytes) of one message and
+ * forgets the offsets: received speech never lingers in the pool */
+static void wipe_frames(MessageInbox_Owned *ctx, uint8_t slot) {
+    for (uint32_t i = 0U; i < (uint32_t)UHURA_INBOX_MAX_FRAMES; ++i) {
+        const uint32_t off = ctx->frame_offset[slot][i];
+        if (off != NO_FRAME) {
+            const uint32_t len = (uint32_t)ctx->pool[off] | ((uint32_t)ctx->pool[off + 1U] << 8);
+            assert((off + FRAME_HEADER_BYTES + len) <= (uint32_t)UHURA_INBOX_POOL_BYTES);
+            memset(&ctx->pool[off], 0, FRAME_HEADER_BYTES + len);
+            ctx->frame_offset[slot][i] = NO_FRAME;
+        }
+    }
+}
+
 static void drop_audio(MessageInbox_Owned *ctx, uint8_t slot) {
     InboxMessageSlot *m = &ctx->slots[slot];
     if (!m->info.audio_available) {
         return;
     }
+    wipe_frames(ctx, slot);
     m->info.audio_available = false;
     m->info.incomplete      = true;
     m->span_len             = 0U;
-    for (uint32_t i = 0U; i < (uint32_t)UHURA_INBOX_MAX_FRAMES; ++i) {
-        ctx->frame_offset[slot][i] = NO_FRAME;
-    }
     ctx->evicted_audio += 1U;
 }
 
 static void free_slot(MessageInbox_Owned *ctx, uint8_t slot) {
-    InboxMessageSlot *m = &ctx->slots[slot];
-    for (uint32_t i = 0U; i < (uint32_t)UHURA_INBOX_MAX_FRAMES; ++i) {
-        ctx->frame_offset[slot][i] = NO_FRAME;
-    }
-    memset(m, 0, sizeof(*m));
+    wipe_frames(ctx, slot);
+    memset(&ctx->slots[slot], 0, sizeof(ctx->slots[slot]));
 }
 
 /* ---- peers ---------------------------------------------------------------- */
@@ -293,6 +302,15 @@ void MessageInbox_on_local_talk(MessageInbox_Owned *ctx, LocalTalkParams params)
 void MessageInbox_tick(MessageInbox_Owned *ctx, MonotonicTimeUs now) {
     assert(ctx != NULL);
     assert(ctx->is_initialized);
+    const uint64_t expiry_us = (uint64_t)ctx->config.heard_expiry.ms * 1000U;
+    for (uint8_t i = 0U; (expiry_us > 0U) && (i < (uint8_t)UHURA_INBOX_MAX_MESSAGES); ++i) {
+        const InboxMessageSlot *m = &ctx->slots[i];
+        if (m->in_use && m->info.heard && !m->info.recording && (now.us >= m->info.started.us) &&
+            ((now.us - m->info.started.us) >= expiry_us)) {
+            free_slot(ctx, i);
+            ctx->expired += 1U;
+        }
+    }
     for (uint8_t i = 0U; i < (uint8_t)UHURA_INBOX_MAX_PEERS; ++i) {
         InboxPeerState *p = &ctx->peers[i];
         if (p->in_use && p->waiting && (now.us >= p->waiting_deadline.us)) {
@@ -300,6 +318,19 @@ void MessageInbox_tick(MessageInbox_Owned *ctx, MonotonicTimeUs now) {
             p->unanswered = true;
         }
     }
+}
+
+NODISCARD static const InboxMessageSlot *slot_for(const MessageInbox_Owned *ctx, MessageHandle h);
+
+NODISCARD bool MessageInbox_delete(MessageInbox_Owned *ctx, MessageHandle handle) {
+    assert(ctx != NULL);
+    assert(ctx->is_initialized);
+    if (slot_for(ctx, handle) == NULL) {
+        return false;
+    }
+    free_slot(ctx, handle.index);
+    ctx->deleted += 1U;
+    return true;
 }
 
 void MessageInbox_mark_all_seen(MessageInbox_Owned *ctx) {

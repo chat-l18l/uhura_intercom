@@ -58,3 +58,8 @@ Microsofts traditionele `cl.exe` (MSVC) ondersteunt moderne **ISO C23** (`[[nodi
    - Geen globale variabelen (`WinAppRuntime_Owned*` hangt aan het venster via `GWLP_USERDATA`), en exacte `20,00 ms` klok-tracking via `CreateWaitableTimerExW(..., CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)` + `WSAEventSelect(..., FD_READ)` in `MsgWaitForMultipleObjects` (`< 0,5 ms` timer-jitter en `< 0,1 ms` Wi-Fi pakket-ontvangst, 100% single-threaded zonder mutexen).
    - Start direct **zónder `uhura.txt`** op in `kring = thuis` met de Windows-computernaam, toont bovenaan de permanente **`Mijn Code: XXXX-XXXX-XXXX-XXXX`** met een **`[Kopieer Code]`** klembordknop, toont live de Switchboard-uplink (`SB: Verbonden` / `SB: Verbinden...`) plus per peer het gekozen pad (`LAN`, `Direct`, `Relay`), en ondersteunt optioneel `uhura.txt` (`name = ...`, `kring = ...`, `server = ...`, `allow_listen = XXXX-XXXX-XXXX-XXXX`).
    - **Echte vasthoud-knoppen met de muis (`SetCapture` op `WM_LBUTTONDOWN` / `WM_LBUTTONUP`):** Knop ingedrukt houden = spreken, loslaten = luisteren (of bij de oranje Welzijns-knop: automatisch 30 seconden gevoelig meeluisteren).
+5. **Berichten (fase 1b, zie `DESIGN_MESSAGES.md` §5.1b):**
+   - **Geheugen:** gedeelde core-`MessageService` in één `VirtualAlloc`-arena bij het opstarten, gewist bij afsluiten.
+   - **In het venster:** paars pulserende postenrij en een berichtenblok (▶ / "Houd: terug" / [×] / "Alles gezien", `M` / `Shift+M`).
+   - **Melding:** een **eigen** niet-activerend meldingsvenster rechtsonder, plus een knipperende taakbalk. Op Windows 11 bleek de systeemvakballon onzichtbaar, hoewel `Shell_NotifyIconW` "ok" gaf.
+   - **Privacy:** de microfoon blijft dicht tijdens het afspelen.

@@ -580,6 +580,11 @@ static RECT rect_msg_reply(size_t i) {
     return (RECT){ r.right - 98, r.top + 2, r.right - 4, r.bottom - 2 };
 }
 
+static RECT rect_msg_delete(size_t i) {
+    const RECT r = rect_msg_row(i);
+    return (RECT){ r.right - 128, r.top + 2, r.right - 102, r.bottom - 2 };
+}
+
 /* "Everyone" when all configured peers are selected, else the selection */
 static TargetPeerMask win_requested_targets(const WinAppRuntime_Owned *app) {
     const TargetPeerMask sel = IntercomCore_selected_targets(&app->core);
@@ -857,9 +862,10 @@ static void render_messages(HDC hdc, const WinAppRuntime_Owned *app, MonotonicTi
                        (unsigned)(info.frames.count / 50U), (unsigned)((info.frames.count % 50U) / 5U), age,
                        info.heard ? "beluisterd" : "NIEUW", info.audio_available ? "" : " (audio weg)");
         (void)SetTextColor(hdc, info.heard ? RGB(148, 163, 184) : RGB(243, 244, 246));
-        RECT tr = { r.left + 8, r.top, r.right - 104, r.bottom };
+        RECT tr = { r.left + 8, r.top, r.right - 132, r.bottom };
         draw_utf8_text(hdc, line, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         draw_button_label(hdc, rect_msg_reply(row), RGB(22, 101, 52), RGB(255, 255, 255), "Houd: terug");
+        draw_button_label(hdc, rect_msg_delete(row), RGB(80, 30, 30), RGB(255, 255, 255), "\xC3\x97");
     }
 }
 
@@ -879,6 +885,12 @@ static bool win_messages_click(WinAppRuntime_Owned *app, int x, int y) {
         if (!pt_in_rect(rect_msg_row(row), x, y) || !win_message_handle_for_row(app, row, &h) ||
             !MessageInbox_info(&app->msgs->inbox, h, &info)) {
             continue;
+        }
+        if (pt_in_rect(rect_msg_delete(row), x, y)) {
+            /* [x]: gone at once, audio bytes wiped; a waiting person keeps pulsing */
+            (void)MessageService_delete(app->msgs, h);
+            (void)InvalidateRect(app->hwnd, NULL, FALSE);
+            return true;
         }
         if (pt_in_rect(rect_msg_reply(row), x, y)) {
             /* Terugpraten: HOLD to talk to that person only (like a person button on
@@ -1807,7 +1819,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     if ((app.msgs != NULL) &&
         (MessageService_init(app.msgs, (MessageInboxConfigParams){
             .unanswered_after    = { .ms = UHURA_INBOX_DEFAULT_UNANSWERED_MS },
-            .conversation_window = { .ms = UHURA_INBOX_DEFAULT_CONVERSATION_MS } }) != CODEC_OK)) {
+            .conversation_window = { .ms = UHURA_INBOX_DEFAULT_CONVERSATION_MS },
+            .heard_expiry        = { .ms = UHURA_INBOX_DEFAULT_HEARD_EXPIRY_MS } }) != CODEC_OK)) {
         (void)VirtualFree(app.msgs, 0U, MEM_RELEASE);
         app.msgs = NULL; /* Intercom works on without messages */
     }

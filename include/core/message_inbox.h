@@ -19,8 +19,11 @@
  * leaves a notification at the other side.
  * Answer = we start talking to X (personally or to everyone).
  *
- * Both times are LOCAL receiver settings (MessageInboxConfigParams), never
- * on the wire; defaults 60 s and 120 s.
+ * All times are LOCAL receiver settings (MessageInboxConfigParams), never
+ * on the wire; defaults 60 s, 120 s and 24 h (heard messages expire).
+ *
+ * Privacy: every way a message leaves (delete, expiry, pushed out by the
+ * 11th, ring overwrite) first zeroes its Opus bytes in the pool.
  *
  * Time: MonotonicTimeUs only (Invariant #2). Storage: RAM/PSRAM only, never
  * flash (Invariants #3/#7). Care audio never arrives here (RxTalkTracker).
@@ -33,12 +36,15 @@ enum {
     UHURA_INBOX_MIN_FRAMES       = 20U,       /* < 0.4 s = accidental press: not kept */
     UHURA_INBOX_MAX_PEERS        = UHURA_MAX_PEERS,
     UHURA_INBOX_DEFAULT_UNANSWERED_MS   = 60000U,
-    UHURA_INBOX_DEFAULT_CONVERSATION_MS = 120000U
+    UHURA_INBOX_DEFAULT_CONVERSATION_MS = 120000U,
+    UHURA_INBOX_DEFAULT_HEARD_EXPIRY_MS = 86400000U  /* 24 h after reception */
 };
 
 typedef struct {
     DurationMs unanswered_after;    /* Opener without answer -> unanswered */
     DurationMs conversation_window; /* Our talk to X keeps a conversation open this long */
+    DurationMs heard_expiry;        /* HEARD messages older than this (since reception) are
+                                     * removed and wiped; 0 = never. Unheard ones stay. */
 } MessageInboxConfigParams;
 
 typedef struct {
@@ -109,6 +115,8 @@ typedef struct {
     uint32_t         next_generation;
     uint32_t         evicted_audio;   /* Messages whose audio was overwritten */
     uint32_t         discarded_short; /* Talks below UHURA_INBOX_MIN_FRAMES */
+    uint32_t         expired;         /* Heard messages removed after heard_expiry */
+    uint32_t         deleted;         /* Removed by the user */
     bool             is_initialized;
 } MessageInbox_Owned;
 
@@ -122,6 +130,10 @@ void MessageInbox_on_local_talk(MessageInbox_Owned *ctx, LocalTalkParams params)
 
 /* Opener deadlines -> unanswered */
 void MessageInbox_tick(MessageInbox_Owned *ctx, MonotonicTimeUs now);
+
+/* Removes one message and OVERWRITES its audio bytes (privacy). Does NOT
+ * clear "unanswered": deleting is not answering. False if already gone. */
+NODISCARD bool MessageInbox_delete(MessageInbox_Owned *ctx, MessageHandle handle);
 
 /* "Alles gezien": clears every unanswered and waiting state */
 void MessageInbox_mark_all_seen(MessageInbox_Owned *ctx);
