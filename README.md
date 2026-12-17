@@ -2,6 +2,8 @@
 
 **UHURA** (vernoemd naar communicatie-officier *Lt. Uhura* van de *USS Enterprise*, met interne pakket-header `'UHUR'`) is een lichtgewicht, eind-tot-eind versleuteld en razendsnel opstartend **Push-to-Talk & Welzijns-intercomsysteem** voor **ESP32-hardware** (met I2S-audio, fysieke knoppen en LEDs), **Linux** (`x86_64`, Raspberry Pi, NVIDIA Jetson) en **Windows 11** (`uhura.exe` zonder installatie of DLL's).
 
+![UHURA Intercom conceptschets: fysiek tafelkastje met grote knoppen, status-LEDs en eenvoudige bediening thuis](./docs/uhura-intercom-concept.jpg)
+
 <p align="center">
   <img src="./docs/uhura-win11.png" alt="UHURA Native Windows 11 Intercom Client" width="472" />
 </p>
@@ -11,6 +13,8 @@
 ## Systeemoverzicht & Contextdiagram (Actoren & Netwerkpaden)
 
 UHURA verbindt familieleden en ruimtes automatisch via een **3-traps verbindingsladder**: lokaal Wi-Fi/LAN werkt **100% Off-Grid zonder internet**, thuisrouters prikken rechtstreeks naar elkaar open (*Direct WAN Hole-Punching*), en achter strenge 4G CGNAT of bedrijfsfirewalls neemt een eigen **Zero-Knowledge Switchboard** het naadloos over als blinde relay:
+
+![UHURA Netwerkopbouw: Local LAN, Internet Firewall Traversal, uhura-switchboard en End-to-End Encryptie](./docs/uhura-intercom.svg)
 
 ```mermaid
 flowchart TB
